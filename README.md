@@ -155,7 +155,14 @@ reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
 `/storage/IMGxxxx.ppm` (shutter tone, LED flash, the shot stays on screen), B walks the gallery with
 `k10.fs.list`. Copy it to `/storage/main.lua` to boot straight into the app.
 
-Camera status (2026-12): **unreliable**. Pulling a 640x480 capture off the board shows the buffer is
+Camera status (2026-12): ported to `espressif/esp32-camera` (the stack the K10 Arduino build uses).
+`esp_camera_init()` succeeds, the sensor answers as `PID=0x2145`, and captures return a full buffer — but
+every frame is noisy/incomplete: `cam_hal` reports `FB-SIZE: n != expected` (about 90% of the frame
+arrives) at both 640x480 and 320x240, with 10 MHz and 20 MHz XCLK. The same pattern appeared earlier with
+the esp_cam_sensor and esp_video stacks, so it looks physical (camera FPC seating or a pin map that does
+not match this unit) rather than a software-stack problem.
+
+History: **unreliable**. Pulling a 640x480 capture off the board shows the buffer is
 only about half filled (content in the top ~40%, black below) and the colours are wrong, even though
 `received_size` reports the full 614400 bytes. The frame the sensor sends does not match the
 RGB565 640x480 assumption the driver's format name suggests - roughly half the expected bytes arrive,
