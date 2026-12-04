@@ -27,7 +27,7 @@
 #define CAM_PCLK 17
 #define CAM_VSYNC 4
 #define CAM_DE 5
-#define CAM_XCLK_HZ 6000000
+#define CAM_XCLK_HZ 20000000
 #define CAM_SCCB_ADDR 0x3C
 
 static const char *TAG = "k10cam";
@@ -250,10 +250,14 @@ int k10_camera_capture(lua_State *L)
         for (int x = 0; x < ow; x++) {
             int sx = (int)((int64_t)x * s_w / ow);
             const uint8_t *px = src + (size_t)sx * 2;
-            uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
-            row[x * 3 + 0] = (uint8_t)(((p >> 11) & 0x1F) << 3);
-            row[x * 3 + 1] = (uint8_t)(((p >> 5) & 0x3F) << 2);
-            row[x * 3 + 2] = (uint8_t)((p & 0x1F) << 3);
+            /* The DVP path delivers RGB565 with red in the low 5 bits. */
+            uint16_t raw = (uint16_t)((px[0] << 8) | px[1]);
+            uint16_t r5 = raw & 0x1F;
+            uint16_t g6 = (raw >> 5) & 0x3F;
+            uint16_t b5 = (raw >> 11) & 0x1F;
+            row[x * 3 + 0] = (uint8_t)(r5 << 3);
+            row[x * 3 + 1] = (uint8_t)(g6 << 2);
+            row[x * 3 + 2] = (uint8_t)(b5 << 3);
         }
         fwrite(row, 1, (size_t)ow * 3, f);
     }

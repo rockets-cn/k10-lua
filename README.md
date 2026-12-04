@@ -132,6 +132,13 @@ factory Mind+/MicroPython firmware.
 - Frame buffers come from octal PSRAM, so `CONFIG_SPIRAM*` must stay enabled and `CONFIG_CAMERA_GC2145`
   plus the 640x480 DVP format have to be selected in sdkconfig.
 
+Two colour/timing facts cost the most time here:
+
+- XCLK must match the selected format (`DVP_8bit_20Minput...` wants 20 MHz). At the board default of
+  6 MHz the frame comes back 98% white, because the sensor never drives valid data.
+- The DVP path stores RGB565 with red in the **low** 5 bits, so a straight `(msb<<8)|lsb` read gives a
+  blue cast; red and blue have to be swapped in the RGB888 conversion.
+
 Verified on hardware: `PID=0x2145`, format `DVP_8bit_20Minput_RGB565_BE_640x480_15fps`, every grab
 reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
 `examples/camera_demo.lua` captures and shows the frame on the panel.
