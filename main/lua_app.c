@@ -229,6 +229,31 @@ static int handle_protocol(char *line)
         } else {
             printf("ERR rm usage\n");
         }
+    } else if (!strncmp(cmd, "hex ", 4)) {
+        char path[192];
+        if (sscanf(cmd + 4, "%191s", path) == 1) {
+            FILE *f = fopen(path, "rb");
+            if (!f) {
+                printf("ERR open %s\n", path);
+            } else {
+                unsigned char buf[256];
+                size_t n;
+                unsigned total = 0;
+                while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+                    for (size_t i = 0; i < n; i++) {
+                        printf("%02x", buf[i]);
+                        if ((total + i + 1) % 64 == 0) {
+                            printf("\n");
+                        }
+                    }
+                    total += (unsigned)n;
+                }
+                fclose(f);
+                printf("\nOK hex %u\n", total);
+            }
+        } else {
+            printf("ERR hex usage\n");
+        }
     } else if (!strncmp(cmd, "run ", 4)) {
         char path[192];
         if (sscanf(cmd + 4, "%191s", path) == 1) {

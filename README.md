@@ -124,56 +124,52 @@ factory Mind+/MicroPython firmware.
 
 ## Camera
 
-- GC2145 on DVP, pins from ESP-Claw's K10 board config: XCLK=7, PCLK=17, VSYNC=4, DE=5,
-  data D0..D7 = 8, 10, 11, 9, 18, 16, 15, 6; SCCB shares the I2C bus at 0x3C (port 1, SDA=47, SCL=48).
-- `k10.camera.init()` brings up the DVP controller first (it drives XCLK, so the sensor probe fails
-  without it), then detects the sensor and selects the 640x480 RGB565 big-endian format.
-- `k10.camera.info()` returns width, height, sensor name.
-- The controller streams continuously after `init()` (two PSRAM frame buffers ping-pong through the
-  DVP callbacks). A stopped controller never delivers a second frame, which is why earlier one-shot code
-  only worked once per boot.
-- `k10.camera.capture(path[, out_w])` waits for the newest finished frame, invalidates the PSRAM cache and
-  writes a PPM scaled to `out_w` (default 240 so it fits the panel); returns the frame byte count plus the
-  written width and height.
-- `k10.camera.gain(r, g, b)` sets per-channel multipliers (0.1-4.0) applied while converting, for when the
-  sensor's own white balance drifts on a one-shot frame.
-- Frame buffers come from octal PSRAM, so `CONFIG_SPIRAM*` must stay enabled and `CONFIG_CAMERA_GC2145`
-  plus the 640x480 DVP format have to be selected in sdkconfig.
+GC2145 on DVP, pins taken from the schematic (not just the board yaml): XCLK=7, PCLK=17, VSYNC=4,
+HREF=5, data D2..D9 = 8, 10, 11, 9, 18, 16, 15, 6. SCCB shares the I2C bus at 0x3C (port 1,
+SDA=47, SCL=48), so `camera.init()` hands esp32-camera the existing bus instead of creating a second
+controller on the same two pins.
 
-Two colour/timing facts cost the most time here:
+The driver stack is `espressif/esp32-camera` with the parameters the factory Arduino build uses:
+`PIXFORMAT_RGB565`, `FRAMESIZE_QVGA`, `fb_count = 2`, 20 MHz XCLK, `CAMERA_FB_IN_PSRAM`. Two
+register writes on top of that, both measured on the device:
 
-- XCLK must match the selected format (`DVP_8bit_20Minput...` wants 20 MHz). At the board default of
-  6 MHz the frame comes back 98% white, because the sensor never drives valid data.
-- The DVP path stores RGB565 with red in the **low** 5 bits, so a straight `(msb<<8)|lsb` read gives a
-  blue cast; red and blue have to be swapped in the RGB888 conversion.
+- page 1 register `0x13` = `0x30` — the sensor's default exposure blows indoor scenes out to white,
+  and the bundled GC2145 driver has no usable exposure API (`set_exposure_ctrl` is a stub),
+- page 0 registers `0x07/0x08` = `0x00/0x80` — shorter vertical blanking, which lifts the stream from
+  12 to 14 fps. Anything smaller (`0x0020`) stops frame delivery with `cam_hal: Failed to get frame`.
 
-Verified on hardware: `PID=0x2145`, format `DVP_8bit_20Minput_RGB565_BE_640x480_15fps`, every grab
-reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
-`examples/camera_demo.lua` captures and shows the frame on the panel.
+API:
 
-`examples/camera.lua` is a small camera app built on these bindings: A shoots and saves
-`/storage/IMGxxxx.ppm` (shutter tone, LED flash, the shot stays on screen), B walks the gallery with
-`k10.fs.list`. Copy it to `/storage/main.lua` to boot straight into the app.
+- `k10.camera.init()` — starts the stream, applies the exposure and blanking values above.
+- `k10.camera.info()` — width, height, sensor name.
+- `k10.camera.capture(path[, out_w])` — newest frame to a PPM scaled to `out_w` (default 240), with
+  grey-world white balance; returns the frame byte count plus the written size.
+- `k10.camera.preview([x, y, out_w])` — one frame straight to the panel, no file in between.
+  `preview(true, x, y, w)` / `preview(false)` start and stop a background task instead.
+- `k10.camera.ae(level)` / `exposure(level)` — raw page-1 exposure value; `k10.camera.gain(r, g, b)`
+  — per-channel multipliers; `k10.camera.raw(path)` — dump the untouched frame buffer.
+- `k10.camera.reg(page, addr, value)` and `k10.camera.frames()` — debug hooks used for the tuning above.
 
-Camera status (2026-12): ported to `espressif/esp32-camera` (the stack the K10 Arduino build uses).
-`esp_camera_init()` succeeds, the sensor answers as `PID=0x2145`, and captures return a full buffer — but
-every frame is noisy/incomplete: `cam_hal` reports `FB-SIZE: n != expected` (about 90% of the frame
-arrives) at both 640x480 and 320x240, with 10 MHz and 20 MHz XCLK. The same pattern appeared earlier with
-the esp_cam_sensor and esp_video stacks, so it looks physical (camera FPC seating or a pin map that does
-not match this unit) rather than a software-stack problem.
+Three hardware behaviours cost the most time here, all confirmed on two different boards:
 
-History: **unreliable**. Pulling a 640x480 capture off the board shows the buffer is
-only about half filled (content in the top ~40%, black below) and the colours are wrong, even though
-`received_size` reports the full 614400 bytes. The frame the sensor sends does not match the
-RGB565 640x480 assumption the driver's format name suggests - roughly half the expected bytes arrive,
-which looks like an 8-bit-per-pixel (YUV422) stream being read as 16-bit RGB565. Switching to the
-driver's `DVP_YUV422_320X240_13FPS` (UYVY, 10 MHz XCLK) produced no frames at all (timeout), so that
-path still needs work. Diagnostics kept: `camera.raw()` (dumps the raw buffer), `camera.gain()`,
-`camera.ae()`, `camera.test_pattern()`; the host-side analysis scripts live outside the repo.
+- **Panel colour format.** The ILI9341 does not take standard RGB565. A six-candidate raw-frame probe
+  (`display.raw_rect` writes 16-bit values untouched) showed it wants BGR565 with the two bytes
+  reversed: `t = ((b & 0xF8) << 8) | ((g & 0xFC) << 3) | (r >> 3); pixel = (t << 8) | (t >> 8)`.
+  Saturated colour bars look plausible under several wrong layouts, so only a labelled probe settles it.
+- **DMA source memory.** With the camera streaming into PSRAM, drawing a large area straight from PSRAM
+  comes out torn. Areas now go band by band through a 7.7 KB internal-RAM buffer, and each band waits
+  for `on_color_trans_done` before the buffer is touched again.
+- **White balance.** Full grey-world correction turns a red object cyan, because a scene dominated by
+  one colour is not grey. Gains are square-rooted and clamped to 0.85–1.20.
 
-Known limits: one-shot grabs only (the DVP pipeline stalls when start/stop is cycled quickly, so
-continuous preview and auto-exposure convergence are not implemented yet), and the display and camera
-share PSRAM/DMA bandwidth.
+Throughput: a frame costs about 79 ms end to end — roughly 66 ms waiting for the sensor, the rest is
+conversion plus six SPI transfers — which is the 12.9 fps the live app reports. 18 fps is out of
+reach: GC2145 streams at about 15 fps in this mode.
+
+`examples/camera.lua` is the stills app (A shoots and saves `/storage/IMGxxxx.ppm` with a shutter tone
+and LED flash, B walks the gallery via `k10.fs.list`). `examples/camera_live.lua` is the viewfinder:
+preview fills the top 180 rows, the chrome below shows the key hints. Copy either to `/storage/main.lua`
+to boot straight into it.
 
 ## microSD card
 
@@ -270,6 +266,10 @@ Not implemented: TTS, audio effects.
 | `k10.camera.init()` | true, or nil + err | GC2145 over DVP |
 | `k10.camera.info()` | w, h, name | sensor info |
 | `k10.camera.capture(path[, out_w])` | bytes, w, h | writes a PPM frame |
+| `k10.camera.preview([x, y, out_w])` | w, h | one frame straight to the panel |
+| `k10.camera.preview(true, x, y, w)` / `(false)` | true | background preview task on/off |
+| `k10.camera.ae(level)` / `.gain(r, g, b)` | value | exposure and channel gains |
+| `k10.camera.raw(path)` | bytes | untouched frame buffer |
 
 Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
 XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);
@@ -279,12 +279,13 @@ Verified on hardware:
 
 | Peripheral | Status |
 | --- | --- |
-| Display | fill/rect/pixel draw correctly; colours and orientation confirmed on screen |
+| Display | fill/rect/text/image draw correctly; panel needs BGR565 with reversed bytes |
 | RGB strip | 3 LEDs driven through RMT |
 | AHT20 | real readings, e.g. 27.4 C / 41.4 %RH |
 | SC7A20 | distinct axis values; needs bit7 set on the sub-address to auto-increment |
 | Buttons | A and B readable, idle raw stable (0xB807); unused expander pins float |
 | LTR-303 | absent on this unit: 0x29 does not ACK even after expander init |
+| Camera | GC2145 streams and previews; 12.9 fps, colours and stills verified |
 
 `examples/hardware_demo.lua` exercises all of the above in one loop.
 
