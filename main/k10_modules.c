@@ -1009,6 +1009,7 @@ static const luaL_Reg camera_funcs[] = {
     {"init", k10_camera_init},
     {"info", k10_camera_info},
     {"capture", k10_camera_capture},
+    {"preview", k10_camera_preview},
     {"gain", k10_camera_gain},
     {"ae", k10_camera_ae},
     {"exposure", k10_camera_ae},
@@ -1075,6 +1076,25 @@ esp_err_t k10_i2c_write_reg(uint8_t addr, uint8_t reg, uint8_t val)
 esp_err_t k10_i2c_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len)
 {
     return i2c_read_regs(addr, reg, buf, len);
+}
+
+bool k10_display_draw_rgb565(int x, int y, int w, int h, const uint16_t *buf)
+{
+    if (!display_init()) {
+        return false;
+    }
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+    return true;
+}
+
+int k10_display_width(void)
+{
+    return s_width;
+}
+
+int k10_display_height(void)
+{
+    return s_height;
 }
 
 void k10_register_modules(lua_State *L)

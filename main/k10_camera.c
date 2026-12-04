@@ -8,6 +8,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_camera.h"
+#include "esp_heap_caps.h"
 
 #include "lua.h"
 #include "lualib.h"
@@ -221,4 +222,76 @@ int k10_camera_test_pattern(lua_State *L)
     (void)L;
     lua_pushboolean(L, 1);
     return 1;
+}
+
+/* Live preview: grab a frame and blit it straight to the panel. */
+int k10_camera_preview(lua_State *L)
+{
+    int x = (int)luaL_optinteger(L, 1, 0);
+    int y = (int)luaL_optinteger(L, 2, 0);
+    int out_w = (int)luaL_optinteger(L, 3, 240);
+    if (!s_ready) {
+        return push_err(L, "camera not initialised");
+    }
+    if (out_w < 16) {
+        out_w = 16;
+    }
+    if (out_w > k10_display_width()) {
+        out_w = k10_display_width();
+    }
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) {
+        return push_err(L, "frame grab failed");
+    }
+    int fw = (int)fb->width;
+    int fh = (int)fb->height;
+    int ow = out_w;
+    int oh = (int)((int64_t)fh * out_w / fw);
+    if (y + oh > k10_display_height()) {
+        oh = k10_display_height() - y;
+    }
+    static uint16_t *buf = NULL;
+    static size_t cap = 0;
+    size_t need = (size_t)ow * (size_t)oh;
+    if (cap < need) {
+        if (buf) {
+            heap_caps_free(buf);
+        }
+        buf = heap_caps_malloc(need * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        cap = buf ? need : 0;
+    }
+    if (!buf) {
+        esp_camera_fb_return(fb);
+        return push_err(L, "no preview buffer");
+    }
+    const uint8_t *base = (const uint8_t *)fb->buf;
+    for (int dy = 0; dy < oh; dy++) {
+        int sy = (int)((int64_t)dy * fh / oh);
+        const uint8_t *src = base + (size_t)sy * fw * 2;
+        uint16_t *dst = buf + (size_t)dy * ow;
+        for (int dx = 0; dx < ow; dx++) {
+            int sx = (int)((int64_t)dx * fw / ow);
+            const uint8_t *px = src + (size_t)sx * 2;
+            uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
+            int r = (int)(((p >> 11) & 0x1F) * s_gain[0]);
+            int g = (int)(((p >> 5) & 0x3F) * s_gain[1]);
+            int b = (int)((p & 0x1F) * s_gain[2]);
+            if (r > 31) r = 31;
+            if (g > 63) g = 63;
+            if (b > 31) b = 31;
+            uint8_t r8 = (uint8_t)(r << 3);
+            uint8_t g8 = (uint8_t)(g << 2);
+            uint8_t b8 = (uint8_t)(b << 3);
+            dst[dx] = (uint16_t)(((r8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (b8 >> 3));
+        }
+    }
+    esp_camera_fb_return(fb);
+    if (!k10_display_draw_rgb565(x, y, ow, oh, buf)) {
+        return push_err(L, "no display");
+    }
+    /* Keep the buffer valid until the SPI transfer drains. */
+    vTaskDelay(pdMS_TO_TICKS(4 + (int)(need / 40000)));
+    lua_pushinteger(L, ow);
+    lua_pushinteger(L, oh);
+    return 2;
 }
