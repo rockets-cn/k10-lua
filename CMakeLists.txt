@@ -1,3 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
-include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(k10_lua)
+idf_component_register(SRCS "lua_app.c" "k10_modules.c" "k10_audio.c" "k10_sd.c" "k10_camera.c" "font5x7.c"
+    INCLUDE_DIRS "."
+    REQUIRES fatfs vfs esp_timer esp_lcd driver led_strip esp_driver_i2s sdmmc esp_driver_spi esp_driver_cam
+)

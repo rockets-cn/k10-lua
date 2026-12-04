@@ -23,6 +23,7 @@
 #include "k10_modules.h"
 #include "k10_audio.h"
 #include "k10_sd.h"
+#include "k10_camera.h"
 
 static const char *TAG = "k10mod";
 
@@ -149,10 +150,16 @@ static bool expander_init(void)
     if (i2c_write_reg(ADDR_EXPANDER, EXP_CONFIG1, 0x7F) != ESP_OK) {
         return false;
     }
-    /* Backlight on, camera out of reset. */
+    /* Factory power-up sequence: P00/P01 low for 100 ms, then high
+     * (backlight + camera out of reset). */
+    if (i2c_write_reg(ADDR_EXPANDER, EXP_OUTPUT0, 0x00) != ESP_OK) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
     if (i2c_write_reg(ADDR_EXPANDER, EXP_OUTPUT0, 0x03) != ESP_OK) {
         return false;
     }
+    vTaskDelay(pdMS_TO_TICKS(20));
     s_expander_ready = true;
     return true;
 }
@@ -945,6 +952,13 @@ static const luaL_Reg sensor_funcs[] = {
     {NULL, NULL},
 };
 
+static const luaL_Reg camera_funcs[] = {
+    {"init", k10_camera_init},
+    {"info", k10_camera_info},
+    {"capture", k10_camera_capture},
+    {NULL, NULL},
+};
+
 static const luaL_Reg sd_funcs[] = {
     {"mount", k10_sd_mount},
     {"unmount", k10_sd_unmount},
@@ -976,6 +990,16 @@ static void register_subtable(lua_State *L, int parent, const char *name, const 
     lua_newtable(L);
     luaL_setfuncs(L, funcs, 0);
     lua_setfield(L, parent, name);
+}
+
+i2c_master_bus_handle_t k10_i2c_bus(void)
+{
+    return bus_ready() ? s_bus : NULL;
+}
+
+bool k10_expander_camera_release(void)
+{
+    return expander_init();
 }
 
 bool k10_i2c_ready(void)
@@ -1012,6 +1036,7 @@ void k10_register_modules(lua_State *L)
     register_subtable(L, top, "rgb", rgb_funcs);
     register_subtable(L, top, "audio", audio_funcs);
     register_subtable(L, top, "sd", sd_funcs);
+    register_subtable(L, top, "camera", camera_funcs);
 
     lua_setglobal(L, "k10");
 }

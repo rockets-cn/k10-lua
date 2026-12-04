@@ -2,3 +2,5 @@ dependencies:
   espressif/lua: "^5.5.1"
   espressif/led_strip: "^3.0.0"
   espressif/esp_lcd_ili9341: "^2.0.0"
+  espressif/esp_cam_sensor: "^2.4.0"
+  espressif/esp_sccb_intf: "^0.0.5"

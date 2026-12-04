@@ -119,6 +119,27 @@ Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 reg
 It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
 factory Mind+/MicroPython firmware.
 
+## Camera
+
+- GC2145 on DVP, pins from ESP-Claw's K10 board config: XCLK=7, PCLK=17, VSYNC=4, DE=5,
+  data D0..D7 = 8, 10, 11, 9, 18, 16, 15, 6; SCCB shares the I2C bus at 0x3C (port 1, SDA=47, SCL=48).
+- `k10.camera.init()` brings up the DVP controller first (it drives XCLK, so the sensor probe fails
+  without it), then detects the sensor and selects the 640x480 RGB565 big-endian format.
+- `k10.camera.info()` returns width, height, sensor name.
+- `k10.camera.capture(path[, out_w])` grabs one frame, invalidates the PSRAM cache and writes a PPM
+  scaled to `out_w` (default 240 so it fits the panel); returns the received byte count plus the
+  written width and height.
+- Frame buffers come from octal PSRAM, so `CONFIG_SPIRAM*` must stay enabled and `CONFIG_CAMERA_GC2145`
+  plus the 640x480 DVP format have to be selected in sdkconfig.
+
+Verified on hardware: `PID=0x2145`, format `DVP_8bit_20Minput_RGB565_BE_640x480_15fps`, every grab
+reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
+`examples/camera_demo.lua` captures and shows the frame on the panel.
+
+Known limits: one-shot grabs only (the DVP pipeline stalls when start/stop is cycled quickly, so
+continuous preview and auto-exposure convergence are not implemented yet), and the display and camera
+share PSRAM/DMA bandwidth.
+
 ## microSD card
 
 - The TF slot shares SPI3 with the LCD: CS=40, MISO=41, MOSI=21, SCLK=12 (Arduino variant `SS=40`,
@@ -211,6 +232,9 @@ Not implemented: TTS, audio effects.
 | `k10.sd.mount([freq_khz])` | true, or nil + err | mounts FAT at /sdcard |
 | `k10.sd.unmount()` | true | unmount |
 | `k10.sd.info()` | total_kb, free_kb | filesystem stats |
+| `k10.camera.init()` | true, or nil + err | GC2145 over DVP |
+| `k10.camera.info()` | w, h, name | sensor info |
+| `k10.camera.capture(path[, out_w])` | bytes, w, h | writes a PPM frame |
 
 Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
 XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);

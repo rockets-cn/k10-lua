@@ -9,6 +9,9 @@ void k10_register_modules(lua_State *L);
 
 bool k10_i2c_ready(void);
 bool k10_spi_bus_ready(void);
+#include "driver/i2c_master.h"
+i2c_master_bus_handle_t k10_i2c_bus(void);
+bool k10_expander_camera_release(void);
 esp_err_t k10_i2c_write_reg(uint8_t addr, uint8_t reg, uint8_t val);
 esp_err_t k10_i2c_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len);
 
