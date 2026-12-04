@@ -951,9 +951,7 @@ static int l_display_image(lua_State *L)
         buf[i] = rgb565((rgb[i * 3] << 16) | (rgb[i * 3 + 1] << 8) | rgb[i * 3 + 2]);
     }
     heap_caps_free(rgb);
-    lcd_start_transfer();
-    esp_lcd_panel_draw_bitmap(s_panel, ox, oy, ox + w, oy + h, buf);
-    lcd_wait_done();
+    k10_display_draw_rgb565(ox, oy, w, h, buf);
     heap_caps_free(buf);
     lua_pushboolean(L, 1);
     lua_pushinteger(L, w);
@@ -1131,14 +1129,50 @@ esp_err_t k10_i2c_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len)
     return i2c_read_regs(addr, reg, buf, len);
 }
 
+/* DMA reads its source; internal RAM is reliable where long PSRAM bursts are
+ * not, so large areas are pushed in bands through one small DMA buffer. */
+#define BLIT_BAND_ROWS 16
+static uint16_t *s_band = NULL;
+static size_t s_band_rows = 0;
+
+static uint16_t *band_buffer(int width, int rows)
+{
+    size_t need = (size_t)width * rows;
+    if (!s_band || s_band_rows < need) {
+        if (s_band) {
+            heap_caps_free(s_band);
+        }
+        s_band = heap_caps_malloc(need * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_band_rows = s_band ? need : 0;
+    }
+    return s_band;
+}
+
 bool k10_display_draw_rgb565(int x, int y, int w, int h, const uint16_t *buf)
 {
     if (!display_init()) {
         return false;
     }
-    lcd_start_transfer();
-    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
-    lcd_wait_done();
+    if (w > 512) {
+        return false;
+    }
+    uint16_t *band = band_buffer(w, BLIT_BAND_ROWS);
+    if (!band) {
+        lcd_start_transfer();
+        esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+        lcd_wait_done();
+        return true;
+    }
+    for (int row = 0; row < h; row += BLIT_BAND_ROWS) {
+        int rows = h - row;
+        if (rows > BLIT_BAND_ROWS) {
+            rows = BLIT_BAND_ROWS;
+        }
+        memcpy(band, buf + (size_t)row * w, (size_t)rows * w * 2);
+        lcd_start_transfer();
+        esp_lcd_panel_draw_bitmap(s_panel, x, y + row, x + w, y + row + rows, band);
+        lcd_wait_done();
+    }
     return true;
 }
 
