@@ -1,4 +1,4 @@
-idf_component_register(SRCS "lua_app.c" "k10_modules.c" "k10_audio.c" "font5x7.c"
+idf_component_register(SRCS "lua_app.c" "k10_modules.c" "k10_audio.c" "k10_sd.c" "font5x7.c"
     INCLUDE_DIRS "."
-    REQUIRES fatfs vfs esp_timer esp_lcd driver led_strip esp_driver_i2s
+    REQUIRES fatfs vfs esp_timer esp_lcd driver led_strip esp_driver_i2s sdmmc esp_driver_spi
 )

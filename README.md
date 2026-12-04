@@ -119,6 +119,20 @@ Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 reg
 It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
 factory Mind+/MicroPython firmware.
 
+## microSD card
+
+- The TF slot shares SPI3 with the LCD: CS=40, MISO=41, MOSI=21, SCLK=12 (Arduino variant `SS=40`,
+  `MISO=41`, `MOSI=21`, `SCK=12`; ESP-Claw's K10 config has no SD entry, so the variant file is the
+  tested source).
+- `k10.sd.mount([freq_khz])` mounts the card read/write at `/sdcard` (default 20 MHz),
+  `k10.sd.unmount()`, and `k10.sd.info()` returns total/free KiB.
+- The LCD and the card share one bus: `k10_spi_bus_ready()` owns `spi_bus_initialize` and the display
+  driver reuses it, with MISO=41 on the bus so the card can answer.
+
+Status: implemented, not yet verified on hardware. On the bench unit the card probe returns
+`ESP_ERR_INVALID_RESPONSE` (`send_if_cond` no answer), which is what an empty slot or an unseated card
+looks like. Insert a FAT-formatted microSD and re-run `k10.sd.mount()`.
+
 ## Audio
 
 - Output: I2S0 standard mode, 16-bit stereo, 24 kHz, MCLK=3, BCLK=0, WS=38, DOUT=45 to the NS4168 amp.
@@ -194,6 +208,9 @@ Not implemented: TTS, audio effects.
 | `k10.audio.volume(0-100)` | number | software gain |
 | `k10.audio.record(ms, path)` | bytes | ES7243E mics to WAV |
 | `k10.audio.level(ms)` | rms, samples | mic check without a speaker |
+| `k10.sd.mount([freq_khz])` | true, or nil + err | mounts FAT at /sdcard |
+| `k10.sd.unmount()` | true | unmount |
+| `k10.sd.info()` | total_kb, free_kb | filesystem stats |
 
 Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
 XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);

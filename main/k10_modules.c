@@ -22,6 +22,7 @@
 
 #include "k10_modules.h"
 #include "k10_audio.h"
+#include "k10_sd.h"
 
 static const char *TAG = "k10mod";
 
@@ -229,6 +230,31 @@ static uint16_t rgb565(int rgb)
 static int s_rot_mode = 1;
 static void apply_rotation(int mode);
 
+/* SPI3 is shared by the LCD and the TF card, so one place owns it. */
+static bool s_spi_ready = false;
+
+bool k10_spi_bus_ready(void)
+{
+    if (s_spi_ready) {
+        return true;
+    }
+    spi_bus_config_t buscfg = {
+        .sclk_io_num = LCD_SCLK,
+        .mosi_io_num = LCD_MOSI,
+        .miso_io_num = 41,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 320 * 240 * 2,
+    };
+    esp_err_t err = spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "spi bus: %s", esp_err_to_name(err));
+        return false;
+    }
+    s_spi_ready = true;
+    return true;
+}
+
 static bool display_init(void)
 {
     if (s_panel) {
@@ -237,17 +263,8 @@ static bool display_init(void)
     if (!expander_init()) {
         ESP_LOGW(TAG, "expander init failed; backlight may stay off");
     }
-    spi_bus_config_t buscfg = {
-        .sclk_io_num = LCD_SCLK,
-        .mosi_io_num = LCD_MOSI,
-        .miso_io_num = -1,
-        .quadwp_io_num = -1,
-        .quadhd_io_num = -1,
-        .max_transfer_sz = 320 * 240 * 2,
-    };
-    esp_err_t err = spi_bus_initialize(LCD_HOST, &buscfg, SPI_DMA_CH_AUTO);
-    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "spi bus: %s", esp_err_to_name(err));
+    if (!k10_spi_bus_ready()) {
+        ESP_LOGE(TAG, "spi bus not ready");
         return false;
     }
     esp_lcd_panel_io_spi_config_t io_cfg = {
@@ -928,6 +945,13 @@ static const luaL_Reg sensor_funcs[] = {
     {NULL, NULL},
 };
 
+static const luaL_Reg sd_funcs[] = {
+    {"mount", k10_sd_mount},
+    {"unmount", k10_sd_unmount},
+    {"info", k10_sd_info},
+    {NULL, NULL},
+};
+
 static const luaL_Reg audio_funcs[] = {
     {"tone", k10_audio_tone},
     {"play", k10_audio_play},
@@ -987,6 +1011,7 @@ void k10_register_modules(lua_State *L)
     register_subtable(L, top, "sensor", sensor_funcs);
     register_subtable(L, top, "rgb", rgb_funcs);
     register_subtable(L, top, "audio", audio_funcs);
+    register_subtable(L, top, "sd", sd_funcs);
 
     lua_setglobal(L, "k10");
 }
