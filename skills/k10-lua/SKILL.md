@@ -74,10 +74,14 @@ These are measured on hardware, not preferences. Breaking them produces exactly 
 2. **Do not draw big areas from PSRAM while the camera streams.** The display driver copies band by band through internal RAM and waits for the SPI transfer to finish; a program that writes its own buffers must keep them valid until `on_color_trans_done` (the built-in calls already do).
 3. **Camera exposure default is 0x30.** The sensor's stock exposure burns indoor scenes white and the bundled driver has no working AE API. Adjust with `k10.camera.ae(v)` (bigger = brighter; 0x04…0x40 measured sane range).
 4. **White balance is deliberately weak.** Full grey-world correction turns a red object cyan; gains are square-rooted and clamped. Do not "fix" that by making it stronger.
-5. **Preview runs at ~12.9 fps** (≈79 ms per frame: ~66 ms waiting for the sensor, the rest conversion plus six SPI transfers). The sensor caps near 15 fps, so 18+ is not reachable in this mode. Design UIs around ~12 fps, not 30.
-6. **Storage is 12.5 MB** at `/storage` (16 MB layout). A write that fails must be treated as an error — a silent full filesystem once produced 0-byte and truncated PPMs.
-7. **Binary files do not survive `cat`.** Newline translation corrupts them. Pull with the firmware's `#hex <path>` command and decode host-side.
-8. **No network stack** in this firmware: no WiFi, HTTP or MQTT. Do not emit code that assumes it.
+5. **Never clear the whole panel in a loop.** A full-screen `display.fill` pushes 153 KB over SPI
+   (~17 ms); doing it every frame at 12 fps reads as flicker. Paint the static chrome once, then erase and
+   redraw only the rectangles that changed (a dot, a text line, a bar). `examples/tilt_rgb.lua` is the
+   reference implementation.
+6. **Preview runs at ~12.9 fps** (≈79 ms per frame: ~66 ms waiting for the sensor, the rest conversion plus six SPI transfers). The sensor caps near 15 fps, so 18+ is not reachable in this mode. Design UIs around ~12 fps, not 30.
+7. **Storage is 12.5 MB** at `/storage` (16 MB layout). A write that fails must be treated as an error — a silent full filesystem once produced 0-byte and truncated PPMs.
+8. **Binary files do not survive `cat`.** Newline translation corrupts them. Pull with the firmware's `#hex <path>` command and decode host-side.
+9. **No network stack** in this firmware: no WiFi, HTTP or MQTT. Do not emit code that assumes it.
 </rules_that_cost_time>
 
 <workflow_new_program>

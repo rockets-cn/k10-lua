@@ -222,7 +222,11 @@ Not implemented: TTS, audio effects.
 - `k10.display.frame(x, y, w, h[, rgb[, thickness]])` draws a rectangle outline.
 - `k10.display.image(path[, x, y])` blits a binary PPM (`P6`) file from `/storage`; it must fit
   the panel and stay under 1 MB. Convert with `magick in.png -resize 240x320 out.ppm`.
-- Colours are `0xRRGGBB`. The panel runs in RGB element order; BGR swapped red and blue.
+- Colours are `0xRRGGBB`, and the packing is handled inside the bindings (see "Display colour
+  format" below - the panel is BGR565 with the two bytes reversed).
+- Do not clear the whole panel in a loop: `k10.display.fill` pushes 153 KB over SPI (~17 ms), so a
+  full clear plus redraw every frame flickers. Paint the static chrome once and repaint only the
+  rectangles that changed; `examples/tilt_rgb.lua` does that.
 
 `examples/hardware_demo.lua` is the combined demo (frame, text, sensors, image, buttons, RGB).
 `examples/selftest.lua` checks every binding on the device and prints PASS/FAIL per area.
