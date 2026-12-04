@@ -227,6 +227,8 @@ Not implemented: TTS, audio effects.
 `examples/hardware_demo.lua` is the combined demo (frame, text, sensors, image, buttons, RGB).
 `examples/selftest.lua` checks every binding on the device and prints PASS/FAIL per area.
 `examples/demo_app.lua` is a small climate panel where A shoots a photo through the camera.
+`examples/tilt_rgb.lua` turns the accelerometer into an RGB lamp: the lean direction picks the hue,
+how far you lean picks the brightness, and the panel draws a bubble level (A tares, B resets).
 
 ## Hardware bindings
 
