@@ -81,6 +81,13 @@ class Device:
         self.ser.write(data)
         return self._read_until([b"OK put", b"ERR "], timeout=timeout)
 
+    def exec(self, code, timeout=None):
+        # A bare "> " is already buffered when the line is sent, so wait for an
+        # explicit end marker queued behind the code instead of the prompt.
+        self.ser.write(code.encode() + b"\n")
+        self.ser.write(b'print("K10END")\n')
+        return self._read_until([b"K10END", b"ERR "], timeout=timeout)
+
     def repl(self):
         while True:
             chunk = self.ser.read(4096)
@@ -127,7 +134,7 @@ def main():
         elif args.cmd == "rm":
             out = dev.command("#rm " + args.path)
         elif args.cmd == "exec":
-            out = dev.command(args.code, wait=(b"> ", b"ERR "))
+            out = dev.exec(args.code)
         else:
             dev.ser.write(b"\n")
             dev.repl()

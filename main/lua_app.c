@@ -16,6 +16,8 @@
 #include "lualib.h"
 #include "lauxlib.h"
 
+#include "k10_modules.h"
+
 static const char *TAG = "k10lua";
 static wl_handle_t s_wl = WL_INVALID_HANDLE;
 static lua_State *s_L = NULL;
@@ -105,6 +107,7 @@ static void lua_state_init(void)
     }
     lua_pushcfunction(s_L, l_print);
     lua_setglobal(s_L, "print");
+    k10_register_modules(s_L);
 }
 
 static void lua_state_reset(void)

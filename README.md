@@ -10,7 +10,7 @@ flash OK, boot prints `k10lua ready: Lua 5.5, scripts at /storage`, and
 `1/3` returns `0.333333343` and `2^10` returns `1024.0`, confirming single-precision Lua numbers.
 `/storage/main.lua` auto-run at boot is verified on hardware too: after "k10lua ready" the
 board prints `-- running /storage/main.lua` and the script's output.
-Still untested: every K10 peripheral binding (phase 2).
+Phase 2 hardware bindings are implemented and were exercised on a real K10 (display, RGB strip, AHT20, SC7A20, buttons); the LTR-303 does not answer on the tested unit.
 
 ## Build and flash
 
@@ -118,3 +118,46 @@ Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 reg
 `lua_module_*` / `lua_driver_*` modules and a web DevMode file upload to `/fatfs/scripts/`.
 It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
 factory Mind+/MicroPython firmware.
+
+## Hardware bindings
+
+`k10` is a global table registered before `main.lua` runs.
+
+| Call | Returns | Notes |
+| --- | --- | --- |
+| `k10.delay(ms)` | - | FreeRTOS delay |
+| `k10.millis()` | number | milliseconds since boot |
+| `k10.i2c_scan()` | table of addresses | probes 0x08-0x77 |
+| `k10.display.init()` | true, or nil + err | ILI9341 over SPI3 |
+| `k10.display.size()` | w, h | 320, 240 |
+| `k10.display.fill(rgb)` | true | fills the whole panel |
+| `k10.display.rect(x, y, w, h, rgb)` | true | top-left origin |
+| `k10.display.pixel(x, y, rgb)` | true | single pixel |
+| `k10.display.backlight(on)` | true | expander P00 |
+| `k10.button.pressed("A"/"B")` | boolean | 5x5 ms debounce, like the K10 library |
+| `k10.button.read()` | {A=, B=, raw=} | raw is the 16-bit expander input |
+| `k10.sensor.temp()` / `.hum()` | number, or nil + err | AHT20, C / %RH |
+| `k10.sensor.accel()` | gx, gy, gz | SC7A20, in g |
+| `k10.sensor.light()` | lux, ch0, ch1, or nil + err | LTR-303 |
+| `k10.rgb.init(count)` | true | WS2812 on GPIO46 |
+| `k10.rgb.set(i, r, g, b)` | true | 0-based index |
+| `k10.rgb.fill(r, g, b)` / `.refresh()` / `.clear()` | true | buffer, then push |
+
+Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
+XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);
+AHT20 0x38, SC7A20 0x19, LTR-303 0x29, ES7243E 0x11; WS2812 strip on GPIO46.
+
+Verified on hardware:
+
+| Peripheral | Status |
+| --- | --- |
+| Display | fill/rect/pixel draw correctly; colours and orientation confirmed on screen |
+| RGB strip | 3 LEDs driven through RMT |
+| AHT20 | real readings, e.g. 27.4 C / 41.4 %RH |
+| SC7A20 | distinct axis values; needs bit7 set on the sub-address to auto-increment |
+| Buttons | A and B readable, idle raw stable (0xB807); unused expander pins float |
+| LTR-303 | absent on this unit: 0x29 does not ACK even after expander init |
+
+`examples/hardware_demo.lua` exercises all of the above in one loop.
+
+Not implemented yet: text rendering, images, camera, audio, SD card, deep sleep.
