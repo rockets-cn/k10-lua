@@ -6,6 +6,12 @@ local photos = {}
 
 k10.display.init()
 local W, H = k10.display.rotate(1)
+
+-- Paint something immediately: camera init takes about a second.
+k10.display.fill(0x101820)
+k10.display.text(8, 8, "K10 CAMERA", 0xFFFFFF, 0x101820, 2)
+k10.display.text(8, 40, "starting camera...", 0x80CBC4, 0x101820, 1)
+
 local cam_ok, cam_err = k10.camera.init()
 k10.rgb.init(3)
 k10.audio.volume(45)
