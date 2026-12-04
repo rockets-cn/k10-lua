@@ -289,3 +289,16 @@ Verified on hardware:
 `examples/hardware_demo.lua` exercises all of the above in one loop.
 
 Not implemented yet: text rendering, images, camera, audio, SD card, deep sleep.
+
+## Display colour format
+
+The panel does **not** take standard RGB565. A raw-frame probe on the device
+showed it wants BGR565 with the two bytes reversed:
+
+    t = ((b & 0xF8) << 8) | ((g & 0xFC) << 3) | (r >> 3)
+    pixel = (t << 8) | (t >> 8)
+
+Both  and  use that mapping. Long transfers are
+also pushed band by band through a small internal-RAM buffer: with the camera
+streaming into PSRAM, DMA reads straight from PSRAM came out corrupted.
+
