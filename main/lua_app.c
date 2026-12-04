@@ -1,0 +1,303 @@
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_vfs_fat.h"
+
+#include "lua.h"
+#include "lualib.h"
+#include "lauxlib.h"
+
+static const char *TAG = "k10lua";
+static wl_handle_t s_wl = WL_INVALID_HANDLE;
+static lua_State *s_L = NULL;
+
+#define LINE_MAX_LEN 512
+#define MOUNT_POINT "/storage"
+
+static int l_print(lua_State *L)
+{
+    int n = lua_gettop(L);
+    for (int i = 1; i <= n; i++) {
+        size_t len = 0;
+        const char *s = luaL_tolstring(L, i, &len);
+        if (i > 1) {
+            fputc('\t', stdout);
+        }
+        if (s) {
+            fwrite(s, 1, len, stdout);
+        }
+        lua_pop(L, 1);
+    }
+    fputc('\n', stdout);
+    fflush(stdout);
+    return 0;
+}
+
+static void lua_report(lua_State *L, int status, int base)
+{
+    if (status != LUA_OK) {
+        const char *msg = lua_tostring(L, -1);
+        printf("ERR %s\n", msg ? msg : "unknown error");
+        lua_settop(L, base);
+    } else {
+        int count = lua_gettop(L) - base;
+        for (int i = 1; i <= count; i++) {
+            size_t len = 0;
+            const char *s = luaL_tolstring(L, base + i, &len);
+            if (s) {
+                fwrite(s, 1, len, stdout);
+                fputc('\n', stdout);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    fflush(stdout);
+    lua_settop(L, base);
+}
+
+static int run_file(const char *path)
+{
+    int base = lua_gettop(s_L);
+    int status = luaL_loadfile(s_L, path);
+    if (status == LUA_OK) {
+        status = lua_pcall(s_L, 0, LUA_MULTRET, 0);
+    }
+    lua_report(s_L, status, base);
+    return status;
+}
+
+static void run_chunk(const char *line)
+{
+    char buf[LINE_MAX_LEN + 16];
+    int base = lua_gettop(s_L);
+    snprintf(buf, sizeof(buf), "return %s", line);
+    int status = luaL_loadstring(s_L, buf);
+    if (status != LUA_OK) {
+        lua_settop(s_L, base);
+        status = luaL_loadstring(s_L, line);
+    }
+    if (status == LUA_OK) {
+        status = lua_pcall(s_L, 0, LUA_MULTRET, 0);
+    }
+    lua_report(s_L, status, base);
+}
+
+static void lua_state_init(void)
+{
+    s_L = luaL_newstate();
+    if (!s_L) {
+        printf("ERR lua state alloc failed\n");
+        return;
+    }
+    luaL_openlibs(s_L);
+    lua_pushcfunction(s_L, l_print);
+    lua_setglobal(s_L, "print");
+}
+
+static void lua_state_reset(void)
+{
+    if (s_L) {
+        lua_close(s_L);
+        s_L = NULL;
+    }
+    lua_state_init();
+}
+
+static void cmd_ls(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) {
+        printf("ERR opendir %s\n", dir);
+        return;
+    }
+    int count = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) {
+            continue;
+        }
+        char full[512];
+        int n = snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+        if (n < 0 || n >= (int)sizeof(full)) {
+            continue;
+        }
+        struct stat st;
+        long size = (stat(full, &st) == 0) ? (long)st.st_size : -1;
+        printf("%8ld  %s\n", size, full);
+        count++;
+    }
+    closedir(d);
+    printf("OK ls %d\n", count);
+    fflush(stdout);
+}
+
+static void cmd_put(char *args)
+{
+    char path[192];
+    int size = 0;
+    if (sscanf(args, "%191s %d", path, &size) != 2 || size < 0 || size > 262144) {
+        printf("ERR put usage\n");
+        return;
+    }
+    printf("READY\n");
+    fflush(stdout);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        printf("ERR open %s\n", path);
+        return;
+    }
+    char buf[256];
+    int left = size;
+    int ok = 1;
+    int idle = 0;
+    while (left > 0) {
+        size_t want = (size_t)(left < (int)sizeof(buf) ? left : (int)sizeof(buf));
+        size_t got = fread(buf, 1, want, stdin);
+        if (got == 0) {
+            if (++idle > 500) {
+                ok = 0;
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        idle = 0;
+        fwrite(buf, 1, got, f);
+        left -= (int)got;
+    }
+    fclose(f);
+    if (!ok) {
+        printf("ERR short read (%d bytes missing)\n", left);
+    } else {
+        printf("OK put %s %d\n", path, size);
+    }
+    fflush(stdout);
+}
+
+static void cmd_cat(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("ERR open %s\n", path);
+        return;
+    }
+    printf("<<<FILE %s\n", path);
+    char buf[256];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        fwrite(buf, 1, n, stdout);
+    }
+    fclose(f);
+    printf("\n>>>EOF\n");
+    fflush(stdout);
+}
+
+static int handle_protocol(char *line)
+{
+    char *cmd = line + 1;
+    if (!strncmp(cmd, "put ", 4)) {
+        cmd_put(cmd + 4);
+    } else if (!strcmp(cmd, "ls") || !strncmp(cmd, "ls ", 3)) {
+        const char *dir = (cmd[2] == ' ') ? cmd + 3 : MOUNT_POINT;
+        cmd_ls(dir);
+    } else if (!strncmp(cmd, "cat ", 4)) {
+        cmd_cat(cmd + 4);
+    } else if (!strncmp(cmd, "rm ", 3)) {
+        char path[192];
+        if (sscanf(cmd + 3, "%191s", path) == 1) {
+            if (remove(path) == 0) {
+                printf("OK rm\n");
+            } else {
+                printf("ERR rm %s\n", path);
+            }
+        } else {
+            printf("ERR rm usage\n");
+        }
+    } else if (!strncmp(cmd, "run ", 4)) {
+        char path[192];
+        if (sscanf(cmd + 4, "%191s", path) == 1) {
+            int status = run_file(path);
+            printf(status == LUA_OK ? "OK run\n" : "ERR run\n");
+        } else {
+            printf("ERR run usage\n");
+        }
+    } else if (!strcmp(cmd, "reset")) {
+        lua_state_reset();
+        printf("OK reset\n");
+    } else {
+        printf("ERR unknown command\n");
+    }
+    fflush(stdout);
+    return 1;
+}
+
+static esp_err_t mount_storage(void)
+{
+    esp_vfs_fat_mount_config_t cfg = {
+        .format_if_mount_failed = true,
+        .max_files = 8,
+        .allocation_unit_size = CONFIG_WL_SECTOR_SIZE,
+    };
+    return esp_vfs_fat_spiflash_mount_rw_wl(MOUNT_POINT, "storage", &cfg, &s_wl);
+}
+
+void app_main(void)
+{
+    setvbuf(stdin, NULL, _IONBF, 0);
+    esp_err_t err = mount_storage();
+    if (err != ESP_OK) {
+        printf("ERR mount storage: %s\n", esp_err_to_name(err));
+    }
+    lua_state_init();
+    printf("k10lua ready: %s, scripts at %s\n", LUA_VERSION, MOUNT_POINT);
+    fflush(stdout);
+
+    if (access(MOUNT_POINT "/main.lua", R_OK) == 0) {
+        printf("-- running " MOUNT_POINT "/main.lua\n");
+        run_file(MOUNT_POINT "/main.lua");
+    }
+
+    static char line[LINE_MAX_LEN];
+    size_t len = 0;
+    int prompt_due = 1;
+    while (1) {
+        if (prompt_due) {
+            printf("> ");
+            fflush(stdout);
+            prompt_due = 0;
+        }
+        char ch;
+        if (read(STDIN_FILENO, &ch, 1) != 1) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        if (ch == '\r') {
+            continue;
+        }
+        if (ch != '\n') {
+            if (len + 1 < sizeof(line)) {
+                line[len++] = ch;
+            }
+            continue;
+        }
+        line[len] = 0;
+        if (len > 0) {
+            if (line[0] == '#') {
+                handle_protocol(line);
+            } else {
+                run_chunk(line);
+            }
+        }
+        len = 0;
+        prompt_due = 1;
+    }
+}

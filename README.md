@@ -1,0 +1,109 @@
+# k10-lua — a MicroPython-style Lua firmware for the UNIHIKER K10
+
+A minimal ESP-IDF firmware that boots a **Lua 5.5** interpreter, keeps one long-lived
+`lua_State`, auto-runs `/storage/main.lua`, and exposes a line-based upload protocol so a
+host script can push `.lua` files over USB serial and run them immediately.
+
+Verified on a real UNIHIKER K10 (ESP32-S3, MAC 68:b6:b3:22:05:f4, USB-Serial-JTAG):
+flash OK, boot prints `k10lua ready: Lua 5.5, scripts at /storage`, and
+`ls` / `put --run` / `exec` / `cat` / `rm` all pass against the FAT script partition.
+`1/3` returns `0.333333343` and `2^10` returns `1024.0`, confirming single-precision Lua numbers.
+Still untested: `main.lua` auto-run at boot, and every K10 peripheral binding (phase 2).
+
+## Build and flash
+
+```bash
+. ~/.espressif/v5.5.4/esp-idf/export.sh
+export IDF_COMPONENT_CACHE_PATH=$PWD/../.idf-cache     # sandbox-friendly component cache
+idf.py set-target esp32s3
+idf.py build
+idf.py -p /dev/cu.usbmodem* flash monitor              # hold BOOT while plugging in for download mode
+```
+
+The chip reports 16 MB of flash, but the image header and partition table are built for 8 MB;
+the bootloader logs a harmless "Detected size(16384k) larger than the size in the binary image
+header(8192k)" warning. Extending the script partition into the upper 8 MB is a later step.
+
+Flash layout (`partitions.csv`, 8 MB): nvs 24 K, phy 4 K, factory app 3.5 MB @0x20000,
+storage FAT 1.6 MB @0x380000 (auto-formatted on first boot).
+
+## Upload and run
+
+```bash
+python3 tools/k10lua.py put blink.lua --run   # upload to /storage/blink.lua and run
+python3 tools/k10lua.py ls
+python3 tools/k10lua.py cat /storage/blink.lua
+python3 tools/k10lua.py exec 'print(1+1)'
+python3 tools/k10lua.py repl                  # interactive prompt
+```
+
+`pyserial` is required: `pip install pyserial` (or point `PY` at an interpreter that has it).
+
+The CLI opens the port with **DTR and RTS deasserted**: asserting them keeps the chip in USB
+download mode, and after `idf.py flash` the board may stay there until it is power-cycled
+(unplug and replug without touching BOOT). Each port open also resets the chip, so `sync()`
+polls until the `> ` prompt or the boot banner appears.
+
+## Serial protocol
+
+Line based, 115200 8N1, on the USB-Serial-JTAG console (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG`).
+A line starting with `#` is a firmware command; anything else is executed as Lua.
+
+| Line | Firmware response |
+| --- | --- |
+| `#put <path> <size>` | `READY`, then expects exactly `size` raw bytes, then `OK put <path> <size>` |
+| `#ls [dir]` | one `<size>  <path>` line per file |
+| `#cat <path>` | `<<<FILE path` … `>>>EOF` |
+| `#rm <path>` | `OK rm` / `ERR rm <path>` |
+| `#run <path>` | runs the chunk, printed results and errors go to the console |
+| `#reset` | closes and recreates the Lua state |
+| anything else | `return <line>` if it parses, else the line as a chunk; `> ` prompt |
+
+Errors are printed as `ERR <message>`; Lua tracebacks land there verbatim.
+
+## Layout
+
+```
+CMakeLists.txt          project
+partitions.csv          8 MB layout with the FAT script partition
+sdkconfig.defaults      esp32s3, 8 MB flash, USB-Serial-JTAG console, CONFIG_LUA_MAXSTACK=3000
+main/lua_app.c          FAT mount, Lua state, print override, REPL, protocol commands
+main/idf_component.yml  espressif/lua ^5.5.1
+tools/k10lua.py         host CLI (put / run / ls / cat / rm / exec / repl)
+tools/repl.txt          esp32sim script used for the emulator smoke test
+```
+
+## Lua on ESP32-S3 constraints (from the espressif/lua component)
+
+- `lua_Integer` is 32-bit, `lua_Number` is `float` — about 7 significant digits, no doubles.
+- `CONFIG_LUA_MAXSTACK` caps Lua value growth, not bytes; size it with the FreeRTOS task stack.
+- `CONFIG_LUA_USE_PSRAM` is off by default and allocates 4 KiB+ objects in PSRAM when enabled.
+- No ESP-specific wrapper API: expose board hardware yourself as `require`-able C modules.
+
+## K10 hardware notes used by phase 2 bindings
+
+- SoC ESP32-S3, 8 MB flash (partition table above mirrors the 8 MB layout ESP-Claw uses).
+- Display 320×240 on SPI3: MOSI=GPIO21, SCLK=GPIO12, MISO unused (`max_transfer_sz = 320*240*2`).
+- I2C master (port 1): SDA=GPIO47, SCL=GPIO48 — AHT20 0x38, LTR-303 0x29, SC7A20 0x19, ES7243E 0x11-ish, XL9535 expander 0x20 (buttons live there).
+- RGB LED strip: 3× WS2812 on GPIO46 (RMT TX).
+
+Phase 2 = bind these as Lua modules (`k10.display`, `k10.button`, `k10.sensor`, `k10.rgb`)
+with `esp_lcd` + `esp_io_expander`, so scripts look like:
+
+```lua
+local d = require("k10.display")
+local b = require("k10.button")
+d.text(10, 10, "hello", 0xFF0000)
+while true do
+  if b.pressed("A") then d.fill(0x00FF00) end
+  k10.delay(20)
+end
+```
+
+## Alternative: ESP-Claw
+
+If the goal is "Lua with a full GUI/sensor stack today" and an AI-agent runtime is acceptable,
+Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 registered
+`lua_module_*` / `lua_driver_*` modules and a web DevMode file upload to `/fatfs/scripts/`.
+It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
+factory Mind+/MicroPython firmware.
