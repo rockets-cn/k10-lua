@@ -225,6 +225,9 @@ static uint16_t rgb565(int rgb)
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
+static int s_rot_mode = 1;
+static void apply_rotation(int mode);
+
 static bool display_init(void)
 {
     if (s_panel) {
@@ -272,8 +275,7 @@ static bool display_init(void)
     esp_lcd_panel_reset(s_panel);
     esp_lcd_panel_init(s_panel);
     esp_lcd_panel_invert_color(s_panel, false);
-    esp_lcd_panel_swap_xy(s_panel, true);
-    esp_lcd_panel_mirror(s_panel, false, true);
+    apply_rotation(s_rot_mode);
     esp_lcd_panel_disp_on_off(s_panel, true);
 
     if (!s_fill_buf) {
@@ -701,12 +703,212 @@ static int l_rgb_clear(lua_State *L)
     return 1;
 }
 
+
+/* ---------------- text, lines, frames, PPM images ---------------- */
+
+extern const unsigned char k10_font5x7[1280];
+
+static int l_display_text(lua_State *L)
+{
+    int x = (int)luaL_checkinteger(L, 1);
+    int y = (int)luaL_checkinteger(L, 2);
+    const char *s = luaL_checkstring(L, 3);
+    int fg = (int)luaL_checkinteger(L, 4);
+    int bg = (int)luaL_optinteger(L, 5, 0x000000);
+    int scale = (int)luaL_optinteger(L, 6, 1);
+    if (!display_init()) return push_err(L, ESP_FAIL);
+    if (scale < 1) scale = 1;
+    if (scale > 4) scale = 4;
+    size_t n = strlen(s);
+    if (n > 96) n = 96;
+    int w = (int)n * 6 * scale;
+    int h = 7 * scale;
+    if (w <= 0 || h <= 0 || x >= s_width || y >= s_height) { lua_pushboolean(L, 1); return 1; }
+    if (w > s_width) w = s_width;
+    uint16_t *buf = heap_caps_malloc((size_t)w * h * sizeof(uint16_t), MALLOC_CAP_DMA);
+    if (!buf) return push_err(L, ESP_ERR_NO_MEM);
+    uint16_t back = rgb565(bg);
+    uint16_t fore = rgb565(fg);
+    for (int i = 0; i < w * h; i++) buf[i] = back;
+    int pen = 0;
+    for (size_t ci = 0; ci < n; ci++) {
+        const unsigned char *g = &k10_font5x7[(unsigned char)s[ci] * 5];
+        for (int col = 0; col < 5; col++) {
+            uint8_t bits = g[col];
+            for (int row = 0; row < 7; row++) {
+                if (!((bits >> row) & 1)) continue;
+                for (int dy = 0; dy < scale; dy++) {
+                    int py = row * scale + dy;
+                    for (int dx = 0; dx < scale; dx++) {
+                        int ix = pen + col * scale + dx;
+                        if (ix >= 0 && ix < w) buf[py * w + ix] = fore;
+                    }
+                }
+            }
+        }
+        pen += 6 * scale;
+    }
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+    heap_caps_free(buf);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static void draw_px(int x, int y, uint16_t color)
+{
+    if (x < 0 || y < 0 || x >= s_width || y >= s_height) return;
+    s_fill_buf[0] = color;
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + 1, y + 1, s_fill_buf);
+}
+
+static int l_display_line(lua_State *L)
+{
+    int x0 = (int)luaL_checkinteger(L, 1);
+    int y0 = (int)luaL_checkinteger(L, 2);
+    int x1 = (int)luaL_checkinteger(L, 3);
+    int y1 = (int)luaL_checkinteger(L, 4);
+    int color = (int)luaL_checkinteger(L, 5);
+    if (!display_init()) return push_err(L, ESP_FAIL);
+    uint16_t c = rgb565(color);
+    int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    while (1) {
+        draw_px(x0, y0, c);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int l_display_frame(lua_State *L)
+{
+    int x = (int)luaL_checkinteger(L, 1);
+    int y = (int)luaL_checkinteger(L, 2);
+    int w = (int)luaL_checkinteger(L, 3);
+    int h = (int)luaL_checkinteger(L, 4);
+    int color = (int)luaL_optinteger(L, 5, 0xFFFFFF);
+    int t = (int)luaL_optinteger(L, 6, 1);
+    if (!display_init()) return push_err(L, ESP_FAIL);
+    if (t < 1) t = 1;
+    uint16_t c = rgb565(color);
+    display_fill_area(x, y, w, t, c);
+    display_fill_area(x, y + h - t, w, t, c);
+    display_fill_area(x, y, t, h, c);
+    display_fill_area(x + w - t, y, t, h, c);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+/* Minimal binary PPM (P6) loader. */
+static int l_display_image(lua_State *L)
+{
+    const char *path = luaL_checkstring(L, 1);
+    int ox = (int)luaL_optinteger(L, 2, 0);
+    int oy = (int)luaL_optinteger(L, 3, 0);
+    if (!display_init()) return push_err(L, ESP_FAIL);
+    FILE *f = fopen(path, "rb");
+    if (!f) return push_err(L, ESP_ERR_NOT_FOUND);
+    char magic[3] = {0};
+    if (fscanf(f, "%2s", magic) != 1 || strcmp(magic, "P6") != 0) {
+        fclose(f);
+        lua_pushnil(L);
+        lua_pushstring(L, "only binary PPM (P6) is supported");
+        return 2;
+    }
+    int w = 0, h = 0, maxv = 0;
+    if (fscanf(f, "%d %d %d", &w, &h, &maxv) != 3 || w <= 0 || h <= 0 || maxv != 255) {
+        fclose(f);
+        lua_pushnil(L);
+        lua_pushstring(L, "bad PPM header");
+        return 2;
+    }
+    if (w > s_width || h > s_height) {
+        fclose(f);
+        lua_pushnil(L);
+        lua_pushstring(L, "image larger than the panel");
+        return 2;
+    }
+    size_t bytes = (size_t)w * h * 3;
+    if (bytes > 1024 * 1024) {
+        fclose(f);
+        lua_pushnil(L);
+        lua_pushstring(L, "image too large");
+        return 2;
+    }
+    uint8_t *rgb = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!rgb) rgb = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    if (!rgb) { fclose(f); return push_err(L, ESP_ERR_NO_MEM); }
+    fgetc(f);
+    size_t got = fread(rgb, 1, bytes, f);
+    fclose(f);
+    if (got != bytes) {
+        heap_caps_free(rgb);
+        lua_pushnil(L);
+        lua_pushstring(L, "truncated PPM data");
+        return 2;
+    }
+    uint16_t *line = heap_caps_malloc((size_t)w * sizeof(uint16_t), MALLOC_CAP_DMA);
+    if (!line) { heap_caps_free(rgb); return push_err(L, ESP_ERR_NO_MEM); }
+    for (int row = 0; row < h; row++) {
+        const uint8_t *src = rgb + (size_t)row * w * 3;
+        for (int col = 0; col < w; col++) {
+            line[col] = rgb565((src[col * 3] << 16) | (src[col * 3 + 1] << 8) | src[col * 3 + 2]);
+        }
+        esp_lcd_panel_draw_bitmap(s_panel, ox, oy + row, ox + w, oy + row + 1, line);
+    }
+    heap_caps_free(line);
+    heap_caps_free(rgb);
+    lua_pushboolean(L, 1);
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, h);
+    return 3;
+}
+
+
+/* Orientation is a runtime knob: the panel is 240x320 native, the K10 is used landscape. */
+/* mode is a bitmask: 4 = swap_xy, 2 = mirror_x, 1 = mirror_y */
+static void apply_rotation(int mode)
+{
+    mode &= 7;
+    s_rot_mode = mode;
+    bool swap = (mode & 4) != 0;
+    esp_lcd_panel_swap_xy(s_panel, swap);
+    esp_lcd_panel_mirror(s_panel, (mode & 2) != 0, (mode & 1) != 0);
+    /* The panel scans out 240x320 natively; swap_xy makes it landscape. */
+    if (swap) {
+        s_width = 320;
+        s_height = 240;
+    } else {
+        s_width = 240;
+        s_height = 320;
+    }
+}
+
+static int l_display_rotate(lua_State *L)
+{
+    int mode = (int)luaL_optinteger(L, 1, s_rot_mode);
+    if (!display_init()) return push_err(L, ESP_FAIL);
+    apply_rotation(mode);
+    lua_pushinteger(L, s_width);
+    lua_pushinteger(L, s_height);
+    return 2;
+}
+
 static const luaL_Reg display_funcs[] = {
     {"init", l_display_init},
     {"size", l_display_size},
     {"fill", l_display_fill},
     {"rect", l_display_rect},
     {"pixel", l_display_pixel},
+    {"text", l_display_text},
+    {"line", l_display_line},
+    {"frame", l_display_frame},
+    {"image", l_display_image},
+    {"rotate", l_display_rotate},
     {"backlight", l_display_backlight},
     {NULL, NULL},
 };

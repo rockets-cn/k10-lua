@@ -119,6 +119,23 @@ Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 reg
 It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
 factory Mind+/MicroPython firmware.
 
+## Drawing and orientation
+
+- Panel: ILI9341, 240x320 portrait, **not touch**, SPI3 (MOSI=21, SCLK=12, CS=14, DC=13).
+- `k10.display.rotate(mode)` is a bitmask: `4` = swap_xy, `2` = mirror_x, `1` = mirror_y.
+  The default is mode `1` (no swap + mirror_y), which is the upright 240x320 framing on a K10.
+  Modes that set swap_xy report 320x240.
+- `k10.display.text(x, y, text, fg[, bg[, scale]])` renders the built-in 5x7 ASCII font
+  (Adafruit public-domain table) into one DMA buffer and blits it. `bg` defaults to black;
+  there is no transparency, each call paints its own rectangle.
+- `k10.display.line(x0, y0, x1, y1, rgb)` is Bresenham over single-pixel windows.
+- `k10.display.frame(x, y, w, h[, rgb[, thickness]])` draws a rectangle outline.
+- `k10.display.image(path[, x, y])` blits a binary PPM (`P6`) file from `/storage`; it must fit
+  the panel and stay under 1 MB. Convert with `magick in.png -resize 240x320 out.ppm`.
+- Colours are `0xRRGGBB`. The panel runs in RGB element order; BGR swapped red and blue.
+
+`examples/hardware_demo.lua` is the combined demo (frame, text, sensors, image, buttons, RGB).
+
 ## Hardware bindings
 
 `k10` is a global table registered before `main.lua` runs.
@@ -134,6 +151,11 @@ factory Mind+/MicroPython firmware.
 | `k10.display.rect(x, y, w, h, rgb)` | true | top-left origin |
 | `k10.display.pixel(x, y, rgb)` | true | single pixel |
 | `k10.display.backlight(on)` | true | expander P00 |
+| `k10.display.text(x, y, s, fg[, bg[, scale]])` | true | built-in 5x7 font, scale 1-4 |
+| `k10.display.line(x0, y0, x1, y1, rgb)` | true | Bresenham |
+| `k10.display.frame(x, y, w, h[, rgb[, t]])` | true | rectangle outline |
+| `k10.display.image(path[, x, y])` | true, w, h, or nil + err | binary PPM (P6) |
+| `k10.display.rotate(mode)` | w, h | bitmask: 4 swap, 2 mirror_x, 1 mirror_y |
 | `k10.button.pressed("A"/"B")` | boolean | 5x5 ms debounce, like the K10 library |
 | `k10.button.read()` | {A=, B=, raw=} | raw is the 16-bit expander input |
 | `k10.sensor.temp()` / `.hum()` | number, or nil + err | AHT20, C / %RH |
