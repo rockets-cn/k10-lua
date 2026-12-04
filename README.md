@@ -155,6 +155,15 @@ reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
 `/storage/IMGxxxx.ppm` (shutter tone, LED flash, the shot stays on screen), B walks the gallery with
 `k10.fs.list`. Copy it to `/storage/main.lua` to boot straight into the app.
 
+Camera status (2026-12): **unreliable**. Pulling a 640x480 capture off the board shows the buffer is
+only about half filled (content in the top ~40%, black below) and the colours are wrong, even though
+`received_size` reports the full 614400 bytes. The frame the sensor sends does not match the
+RGB565 640x480 assumption the driver's format name suggests - roughly half the expected bytes arrive,
+which looks like an 8-bit-per-pixel (YUV422) stream being read as 16-bit RGB565. Switching to the
+driver's `DVP_YUV422_320X240_13FPS` (UYVY, 10 MHz XCLK) produced no frames at all (timeout), so that
+path still needs work. Diagnostics kept: `camera.raw()` (dumps the raw buffer), `camera.gain()`,
+`camera.ae()`, `camera.test_pattern()`; the host-side analysis scripts live outside the repo.
+
 Known limits: one-shot grabs only (the DVP pipeline stalls when start/stop is cycled quickly, so
 continuous preview and auto-exposure convergence are not implemented yet), and the display and camera
 share PSRAM/DMA bandwidth.
