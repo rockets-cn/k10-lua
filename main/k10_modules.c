@@ -16,6 +16,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_ili9341.h"
+#include "freertos/semphr.h"
 #include "led_strip.h"
 
 #include "lua.h"
@@ -239,6 +240,31 @@ static uint16_t rgb565(int rgb)
 static int s_rot_mode = 1;
 static void apply_rotation(int mode);
 
+static SemaphoreHandle_t s_lcd_done = NULL;
+
+static bool on_lcd_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *edata, void *ctx)
+{
+    BaseType_t hp = pdFALSE;
+    if (s_lcd_done) {
+        xSemaphoreGiveFromISR(s_lcd_done, &hp);
+    }
+    return hp == pdTRUE;
+}
+
+static void lcd_wait_done(void)
+{
+    if (s_lcd_done) {
+        xSemaphoreTake(s_lcd_done, pdMS_TO_TICKS(200));
+    }
+}
+
+static void lcd_start_transfer(void)
+{
+    if (s_lcd_done) {
+        xSemaphoreTake(s_lcd_done, 0);
+    }
+}
+
 /* SPI3 is shared by the LCD and the TF card, so one place owns it. */
 static bool s_spi_ready = false;
 
@@ -306,6 +332,13 @@ static bool display_init(void)
         ESP_LOGE(TAG, "panel io failed");
         return false;
     }
+    if (!s_lcd_done) {
+        s_lcd_done = xSemaphoreCreateBinary();
+        esp_lcd_panel_io_callbacks_t cbs = {
+            .on_color_trans_done = on_lcd_color_done,
+        };
+        esp_lcd_panel_io_register_event_callbacks(s_io, &cbs, NULL);
+    }
     esp_lcd_panel_dev_config_t panel_cfg = {
         .reset_gpio_num = -1,
         .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
@@ -366,8 +399,9 @@ static void display_fill_area(int x, int y, int w, int h, uint16_t color)
     for (size_t i = 0; i < px; i++) {
         buf[i] = color;
     }
+    lcd_start_transfer();
     esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
-    vTaskDelay(pdMS_TO_TICKS(5 + (int)(px / 20000)));
+    lcd_wait_done();
     heap_caps_free(buf);
 }
 
@@ -915,8 +949,9 @@ static int l_display_image(lua_State *L)
         buf[i] = rgb565((rgb[i * 3] << 16) | (rgb[i * 3 + 1] << 8) | rgb[i * 3 + 2]);
     }
     heap_caps_free(rgb);
+    lcd_start_transfer();
     esp_lcd_panel_draw_bitmap(s_panel, ox, oy, ox + w, oy + h, buf);
-    vTaskDelay(pdMS_TO_TICKS(10 + (int)((size_t)w * h / 15000)));
+    lcd_wait_done();
     heap_caps_free(buf);
     lua_pushboolean(L, 1);
     lua_pushinteger(L, w);
@@ -1083,7 +1118,9 @@ bool k10_display_draw_rgb565(int x, int y, int w, int h, const uint16_t *buf)
     if (!display_init()) {
         return false;
     }
+    lcd_start_transfer();
     esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+    lcd_wait_done();
     return true;
 }
 
