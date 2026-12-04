@@ -267,6 +267,7 @@ int k10_camera_preview(lua_State *L)
     int x = (int)luaL_optinteger(L, 1, 0);
     int y = (int)luaL_optinteger(L, 2, 0);
     int out_w = (int)luaL_optinteger(L, 3, 240);
+    const char *dump = luaL_optstring(L, 4, NULL);
     if (!s_ready) {
         return push_err(L, "camera not initialised");
     }
@@ -287,16 +288,10 @@ int k10_camera_preview(lua_State *L)
     if (y + oh > k10_display_height()) {
         oh = k10_display_height() - y;
     }
-    static uint16_t *buf = NULL;
-    static size_t cap = 0;
     size_t need = (size_t)ow * (size_t)oh;
-    if (cap < need) {
-        if (buf) {
-            heap_caps_free(buf);
-        }
-        buf = heap_caps_malloc(need * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        cap = buf ? need : 0;
-    }
+    /* A fresh buffer per frame: the panel keeps reading it until the SPI
+     * transfer completes, so reusing one shows stale or torn pixels. */
+    uint16_t *buf = heap_caps_malloc(need * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) {
         esp_camera_fb_return(fb);
         return push_err(L, "no preview buffer");
@@ -327,12 +322,27 @@ int k10_camera_preview(lua_State *L)
             dst[dx] = (uint16_t)(((r8 & 0xF8) << 8) | ((b8 & 0xFC) << 3) | ((g8 & 0xF8) >> 3));
         }
     }
+    if (dump) {
+        FILE *df = fopen(dump, "wb");
+        if (df) {
+            fprintf(df, "P6\n%d %d\n255\n", ow, oh);
+            for (int i = 0; i < ow * oh; i++) {
+                uint16_t v = buf[i];
+                uint8_t r8 = (uint8_t)((v >> 8) & 0xF8);
+                uint8_t b8 = (uint8_t)((v >> 3) & 0xFC);
+                uint8_t g8 = (uint8_t)((v << 3) & 0xF8);
+                fputc(r8, df);
+                fputc(g8, df);
+                fputc(b8, df);
+            }
+            fclose(df);
+        }
+    }
     esp_camera_fb_return(fb);
     if (!k10_display_draw_rgb565(x, y, ow, oh, buf)) {
         return push_err(L, "no display");
     }
-    /* Keep the buffer valid until the SPI transfer drains. */
-    vTaskDelay(pdMS_TO_TICKS(4 + (int)(need / 40000)));
+    heap_caps_free(buf);
     lua_pushinteger(L, ow);
     lua_pushinteger(L, oh);
     return 2;

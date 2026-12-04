@@ -973,6 +973,21 @@ static int l_display_rotate(lua_State *L)
     return 2;
 }
 
+static int l_display_raw_rect(lua_State *L)
+{
+    int x = (int)luaL_checkinteger(L, 1);
+    int y = (int)luaL_checkinteger(L, 2);
+    int w = (int)luaL_checkinteger(L, 3);
+    int h = (int)luaL_checkinteger(L, 4);
+    unsigned v = (unsigned)luaL_checkinteger(L, 5);
+    if (!display_init()) {
+        return push_err(L, ESP_FAIL);
+    }
+    display_fill_area(x, y, w, h, (uint16_t)v);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
 static const luaL_Reg display_funcs[] = {
     {"init", l_display_init},
     {"size", l_display_size},
@@ -984,6 +999,7 @@ static const luaL_Reg display_funcs[] = {
     {"frame", l_display_frame},
     {"image", l_display_image},
     {"rotate", l_display_rotate},
+    {"raw_rect", l_display_raw_rect},
     {"backlight", l_display_backlight},
     {NULL, NULL},
 };
