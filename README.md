@@ -143,6 +143,10 @@ Verified on hardware: `PID=0x2145`, format `DVP_8bit_20Minput_RGB565_BE_640x480_
 reports 614400 bytes, the PPM measures a mean of 223/245/230 with max 249, and
 `examples/camera_demo.lua` captures and shows the frame on the panel.
 
+`examples/camera.lua` is a small camera app built on these bindings: A shoots and saves
+`/storage/IMGxxxx.ppm` (shutter tone, LED flash, the shot stays on screen), B walks the gallery with
+`k10.fs.list`. Copy it to `/storage/main.lua` to boot straight into the app.
+
 Known limits: one-shot grabs only (the DVP pipeline stalls when start/stop is cycled quickly, so
 continuous preview and auto-exposure convergence are not implemented yet), and the display and camera
 share PSRAM/DMA bandwidth.
