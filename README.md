@@ -26,8 +26,10 @@ The chip reports 16 MB of flash, but the image header and partition table are bu
 the bootloader logs a harmless "Detected size(16384k) larger than the size in the binary image
 header(8192k)" warning. Extending the script partition into the upper 8 MB is a later step.
 
-Flash layout (`partitions.csv`, 8 MB): nvs 24 K, phy 4 K, factory app 3.5 MB @0x20000,
-storage FAT 1.6 MB @0x380000 (auto-formatted on first boot).
+Flash layout (`partitions.csv`, 16 MB): nvs 24 K, phy 4 K, factory app 3.5 MB @0x20000,
+storage FAT 12.5 MB @0x380000 (auto-formatted on first boot). A 640x480 photo costs 128 KB, so the
+old 1.6 MB partition filled up after ~12 shots and captures then wrote truncated or zero-byte files
+without complaining; `capture()` now reports a failed write instead.
 
 ## Upload and run
 
