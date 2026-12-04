@@ -261,7 +261,6 @@ static esp_err_t mount_storage(void)
 static void app_task(void *arg)
 {
     (void)arg;
-    setvbuf(stdout, NULL, _IONBF, 0);
     lua_State *L = luaL_newstate();
     if (!L) {
         printf("ERR app: no memory for a Lua state\n");
@@ -302,7 +301,8 @@ void app_main(void)
     printf("k10lua ready: %s, scripts at %s\n", LUA_VERSION, MOUNT_POINT);
     fflush(stdout);
 
-    if (access(MOUNT_POINT "/main.lua", R_OK) == 0) {
+    int have_main = access(MOUNT_POINT "/main.lua", R_OK) == 0;
+    if (have_main) {
         printf("-- starting " MOUNT_POINT "/main.lua in its own task\n");
         fflush(stdout);
         xTaskCreate(app_task, "lua_app", 32768, NULL, 5, NULL);
@@ -313,7 +313,7 @@ void app_main(void)
     int prompt_due = 1;
     while (1) {
         if (prompt_due) {
-            printf("> ");
+            printf("\n> ");
             fflush(stdout);
             prompt_due = 0;
         }
