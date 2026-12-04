@@ -4,12 +4,12 @@ A minimal ESP-IDF firmware that boots a **Lua 5.5** interpreter, keeps one long-
 `lua_State`, auto-runs `/storage/main.lua`, and exposes a line-based upload protocol so a
 host script can push `.lua` files over USB serial and run them immediately.
 
-Verified on a real UNIHIKER K10 (ESP32-S3, MAC 68:b6:b3:22:05:f4, USB-Serial-JTAG):
-flash OK, boot prints `k10lua ready: Lua 5.5, scripts at /storage`, and
-`ls` / `put --run` / `exec` / `cat` / `rm` all pass against the FAT script partition.
+Verified on two real UNIHIKER K10 boards (ESP32-S3, 16 MB flash, 8 MB octal PSRAM,
+USB-Serial-JTAG): flash OK, boot prints `k10lua ready: Lua 5.5, scripts at /storage`, and
+`ls` / `put --run` / `exec` / `cat` / `hex` / `rm` all pass against the FAT script partition.
 `1/3` returns `0.333333343` and `2^10` returns `1024.0`, confirming single-precision Lua numbers.
-`/storage/main.lua` auto-run at boot is verified on hardware too: after "k10lua ready" the
-board prints `-- running /storage/main.lua` and the script's output.
+`/storage/main.lua` runs in its own FreeRTOS task with its own `lua_State`, so the serial REPL
+stays usable while an app owns the screen and the camera.
 Phase 2 hardware bindings are implemented and were exercised on a real K10 (display, RGB strip, AHT20, SC7A20, buttons); the LTR-303 does not answer on the tested unit.
 
 ## Build and flash
