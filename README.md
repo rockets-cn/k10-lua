@@ -301,7 +301,46 @@ showed it wants BGR565 with the two bytes reversed:
     t = ((b & 0xF8) << 8) | ((g & 0xFC) << 3) | (r >> 3)
     pixel = (t << 8) | (t >> 8)
 
-Both  and  use that mapping. Long transfers are
+Both `k10.display.*` and `k10.camera.preview()` use that mapping. Long transfers are
 also pushed band by band through a small internal-RAM buffer: with the camera
 streaming into PSRAM, DMA reads straight from PSRAM came out corrupted.
 
+## Contributing / 欢迎贡献
+
+This firmware exists because a few hardware details were measured the hard way. Contributions that
+save the next person that work are very welcome — 中文、English 都可以。
+
+**最容易上手的贡献**
+
+| 想做的事 | 从哪开始 |
+| --- | --- |
+| 写一个 Lua 示例（小游戏、仪表盘、拍照工具） | `examples/`，复制一个现有脚本改，保持纯 ASCII |
+| 报硬件差异 | 开 issue，附上板号、MAC 前缀、日志与照片 |
+| 补一个绑定（ADC、PWM、舵机、深睡…） | `main/k10_modules.c` 加 `l_*` 函数并在 `*_funcs` 注册 |
+| 修文档 | `README.md`，尤其是你踩过的坑 |
+| 让 agent 更会写 K10 Lua | `skills/k10-lua/SKILL.md`（仓库里已带一份，可装到 `~/.claude/skills/`） |
+
+**提 PR 前请先跑一遍自检**（接上板子）：
+
+```bash
+python3 tools/k10lua.py --port /dev/cu.usbmodem11101 put examples/selftest.lua /storage/selftest.lua
+python3 tools/k10lua.py --port /dev/cu.usbmodem11101 exec 'dofile("/storage/selftest.lua")'
+```
+
+期望看到除 `sd card`（无卡）外全部 `PASS`。改了 C 绑定就贴出这块输出；改的是 Lua 示例，
+说明在真机上看到的现象即可。
+
+**已知空白，欢迎认领**
+
+- TF 卡读写尚未在真卡上验证过（代码已就绪，只缺一张 FAT 卡）
+- 固件没有网络栈：WiFi / HTTP / MQTT / OTA 都还没有
+- 没有 ADC、PWM、舵机、电机绑定；屏幕不是触摸屏
+- LTR-303 光照传感器在已知两台机器上都不应答
+- 没有深睡与电源管理；长时间（小时级）稳定性未测
+- Lua 堆起步约 27 KB，大项目需要的内存策略还没人做过
+
+**约定**
+
+- 引脚、寄存器、时序这类结论请写**实测依据**（日志、测量值、照片），不要只写结论
+- 保持示例能直接在 `/storage` 上跑，不依赖本机路径
+- 提交信息写清楚"为什么"，改动的硬件行为放进 `README.md` 对应小节
