@@ -99,6 +99,10 @@ static void lua_state_init(void)
         return;
     }
     luaL_openlibs(s_L);
+    /* Let scripts require() each other from the script partition. */
+    if (luaL_dostring(s_L, "package.path = '/storage/?.lua;/storage/?/init.lua;' .. package.path") != LUA_OK) {
+        lua_pop(s_L, 1);
+    }
     lua_pushcfunction(s_L, l_print);
     lua_setglobal(s_L, "print");
 }

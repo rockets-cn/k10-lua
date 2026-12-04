@@ -8,7 +8,9 @@ Verified on a real UNIHIKER K10 (ESP32-S3, MAC 68:b6:b3:22:05:f4, USB-Serial-JTA
 flash OK, boot prints `k10lua ready: Lua 5.5, scripts at /storage`, and
 `ls` / `put --run` / `exec` / `cat` / `rm` all pass against the FAT script partition.
 `1/3` returns `0.333333343` and `2^10` returns `1024.0`, confirming single-precision Lua numbers.
-Still untested: `main.lua` auto-run at boot, and every K10 peripheral binding (phase 2).
+`/storage/main.lua` auto-run at boot is verified on hardware too: after "k10lua ready" the
+board prints `-- running /storage/main.lua` and the script's output.
+Still untested: every K10 peripheral binding (phase 2).
 
 ## Build and flash
 
@@ -43,6 +45,15 @@ The CLI opens the port with **DTR and RTS deasserted**: asserting them keeps the
 download mode, and after `idf.py flash` the board may stay there until it is power-cycled
 (unplug and replug without touching BOOT). Each port open also resets the chip, so `sync()`
 polls until the `> ` prompt or the boot banner appears.
+
+## Writing scripts
+
+- `/storage/main.lua` runs once at boot; after that the board drops to the `> ` REPL.
+- `package.path` starts with `/storage`, so modules load normally: `local foo = require("foo")`
+  loads `/storage/foo.lua`. `dofile("/storage/bar.lua")` runs a file in place.
+- Files are flat: the protocol has no `mkdir`, keep every script at `/storage/<name>.lua`.
+- Numbers are single precision: `1/3` prints `0.333333343`, `2^31` prints `2.14748365e+09`,
+  and `//` is integer division.
 
 ## Serial protocol
 
