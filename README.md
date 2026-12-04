@@ -119,6 +119,21 @@ Espressif's ESP-Claw already ships a `cap_lua` capability (Lua 5.5) with ~37 reg
 It is heavier, exposes Lua to an agent rather than a REPL, and flashing it replaces the
 factory Mind+/MicroPython firmware.
 
+## Audio
+
+- Output: I2S0 standard mode, 16-bit stereo, 24 kHz, MCLK=3, BCLK=0, WS=38, DOUT=45 to the NS4168 amp.
+  These are the pins from ESP-Claw's tested K10 board config, not guesses.
+- `k10.audio.volume(0-100)` scales samples in software (default 30).
+- `k10.audio.tone(hz, ms)` streams a sine wave; notes can be sequenced for simple melodies.
+- `k10.audio.play(path)` streams a 16-bit PCM WAV (mono or stereo) from the FAT partition and
+  follows the file's own sample rate.
+- `k10.audio.stop()` pushes silence.
+
+Verified by ear on hardware: 440 Hz / 660 Hz beeps, an eight-note scale and the first phrase of
+Ode to Joy all played, and `examples/audio_demo.lua` drives the screen while it plays.
+
+Not implemented: recording (ES7243E is on DIN=39), microphone input, TTS.
+
 ## Drawing and orientation
 
 - Panel: ILI9341, 240x320 portrait, **not touch**, SPI3 (MOSI=21, SCLK=12, CS=14, DC=13).
@@ -164,6 +179,10 @@ factory Mind+/MicroPython firmware.
 | `k10.rgb.init(count)` | true | WS2812 on GPIO46 |
 | `k10.rgb.set(i, r, g, b)` | true | 0-based index |
 | `k10.rgb.fill(r, g, b)` / `.refresh()` / `.clear()` | true | buffer, then push |
+| `k10.audio.tone(hz, ms)` | true | sine through I2S0 |
+| `k10.audio.play(path)` | true, or nil + err | 16-bit PCM WAV |
+| `k10.audio.stop()` | true | silence |
+| `k10.audio.volume(0-100)` | number | software gain |
 
 Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
 XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);

@@ -21,6 +21,7 @@
 #include "lauxlib.h"
 
 #include "k10_modules.h"
+#include "k10_audio.h"
 
 static const char *TAG = "k10mod";
 
@@ -927,6 +928,14 @@ static const luaL_Reg sensor_funcs[] = {
     {NULL, NULL},
 };
 
+static const luaL_Reg audio_funcs[] = {
+    {"tone", k10_audio_tone},
+    {"play", k10_audio_play},
+    {"stop", k10_audio_stop},
+    {"volume", k10_audio_volume},
+    {NULL, NULL},
+};
+
 static const luaL_Reg rgb_funcs[] = {
     {"init", l_rgb_init},
     {"set", l_rgb_set},
@@ -960,6 +969,7 @@ void k10_register_modules(lua_State *L)
     register_subtable(L, top, "button", button_funcs);
     register_subtable(L, top, "sensor", sensor_funcs);
     register_subtable(L, top, "rgb", rgb_funcs);
+    register_subtable(L, top, "audio", audio_funcs);
 
     lua_setglobal(L, "k10");
 }
