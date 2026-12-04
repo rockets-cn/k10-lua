@@ -1000,6 +1000,7 @@ static const luaL_Reg camera_funcs[] = {
     {"capture", k10_camera_capture},
     {"gain", k10_camera_gain},
     {"ae", k10_camera_ae},
+    {"exposure", k10_camera_ae},
     {"raw", k10_camera_raw},
     {"test_pattern", k10_camera_test_pattern},
     {"gain", k10_camera_gain},

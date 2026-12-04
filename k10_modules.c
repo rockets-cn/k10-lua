@@ -1,5 +1,7 @@
 #include <string.h>
 #include <stdlib.h>
+#include <dirent.h>
+#include <unistd.h>
 #include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
@@ -952,10 +954,57 @@ static const luaL_Reg sensor_funcs[] = {
     {NULL, NULL},
 };
 
+static int l_fs_list(lua_State *L)
+{
+    const char *dir = luaL_optstring(L, 1, "/storage");
+    DIR *d = opendir(dir);
+    if (!d) {
+        return push_err(L, ESP_ERR_NOT_FOUND);
+    }
+    lua_newtable(L);
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') {
+            continue;
+        }
+        lua_pushstring(L, e->d_name);
+        lua_rawseti(L, -2, ++n);
+    }
+    closedir(d);
+    return 1;
+}
+
+static int l_fs_exists(lua_State *L)
+{
+    lua_pushboolean(L, access(luaL_checkstring(L, 1), R_OK) == 0);
+    return 1;
+}
+
+static int l_fs_remove(lua_State *L)
+{
+    lua_pushboolean(L, remove(luaL_checkstring(L, 1)) == 0);
+    return 1;
+}
+
+static const luaL_Reg fs_funcs[] = {
+    {"list", l_fs_list},
+    {"exists", l_fs_exists},
+    {"remove", l_fs_remove},
+    {NULL, NULL},
+};
+
 static const luaL_Reg camera_funcs[] = {
     {"init", k10_camera_init},
     {"info", k10_camera_info},
     {"capture", k10_camera_capture},
+    {"gain", k10_camera_gain},
+    {"ae", k10_camera_ae},
+    {"exposure", k10_camera_ae},
+    {"raw", k10_camera_raw},
+    {"test_pattern", k10_camera_test_pattern},
+    {"gain", k10_camera_gain},
+    {"raw", k10_camera_raw},
     {NULL, NULL},
 };
 
@@ -1037,6 +1086,7 @@ void k10_register_modules(lua_State *L)
     register_subtable(L, top, "audio", audio_funcs);
     register_subtable(L, top, "sd", sd_funcs);
     register_subtable(L, top, "camera", camera_funcs);
+    register_subtable(L, top, "fs", fs_funcs);
 
     lua_setglobal(L, "k10");
 }
