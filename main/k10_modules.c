@@ -998,6 +998,7 @@ static const luaL_Reg camera_funcs[] = {
     {"init", k10_camera_init},
     {"info", k10_camera_info},
     {"capture", k10_camera_capture},
+    {"gain", k10_camera_gain},
     {NULL, NULL},
 };
 

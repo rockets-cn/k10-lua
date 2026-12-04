@@ -126,9 +126,14 @@ factory Mind+/MicroPython firmware.
 - `k10.camera.init()` brings up the DVP controller first (it drives XCLK, so the sensor probe fails
   without it), then detects the sensor and selects the 640x480 RGB565 big-endian format.
 - `k10.camera.info()` returns width, height, sensor name.
-- `k10.camera.capture(path[, out_w])` grabs one frame, invalidates the PSRAM cache and writes a PPM
-  scaled to `out_w` (default 240 so it fits the panel); returns the received byte count plus the
+- The controller streams continuously after `init()` (two PSRAM frame buffers ping-pong through the
+  DVP callbacks). A stopped controller never delivers a second frame, which is why earlier one-shot code
+  only worked once per boot.
+- `k10.camera.capture(path[, out_w])` waits for the newest finished frame, invalidates the PSRAM cache and
+  writes a PPM scaled to `out_w` (default 240 so it fits the panel); returns the frame byte count plus the
   written width and height.
+- `k10.camera.gain(r, g, b)` sets per-channel multipliers (0.1-4.0) applied while converting, for when the
+  sensor's own white balance drifts on a one-shot frame.
 - Frame buffers come from octal PSRAM, so `CONFIG_SPIRAM*` must stay enabled and `CONFIG_CAMERA_GC2145`
   plus the 640x480 DVP format have to be selected in sdkconfig.
 
