@@ -129,10 +129,19 @@ factory Mind+/MicroPython firmware.
   follows the file's own sample rate.
 - `k10.audio.stop()` pushes silence.
 
+- `k10.audio.record(ms, path)` records from the ES7243E mics as a 16-bit stereo 24 kHz WAV and returns
+  the number of bytes written.
+- `k10.audio.level(ms)` returns the input RMS over `ms` plus the sample count, which is how the mic
+  path is checked without a speaker.
+
+Codec notes: ES7243E sits at 7-bit I2C address 0x11 and is brought up with the register sequence from
+`esp_codec_dev`'s `es7243e.c`. The enable step resets the PGA to its lowest gain, so the driver re-applies
+`0x20/0x21 = 0x1A` (+30 dB) afterwards; without that the mic reads near-silence (RMS 4 instead of 60+).
+
 Verified by ear on hardware: 440 Hz / 660 Hz beeps, an eight-note scale and the first phrase of
 Ode to Joy all played, and `examples/audio_demo.lua` drives the screen while it plays.
 
-Not implemented: recording (ES7243E is on DIN=39), microphone input, TTS.
+Not implemented: TTS, audio effects.
 
 ## Drawing and orientation
 
@@ -183,6 +192,8 @@ Not implemented: recording (ES7243E is on DIN=39), microphone input, TTS.
 | `k10.audio.play(path)` | true, or nil + err | 16-bit PCM WAV |
 | `k10.audio.stop()` | true | silence |
 | `k10.audio.volume(0-100)` | number | software gain |
+| `k10.audio.record(ms, path)` | bytes | ES7243E mics to WAV |
+| `k10.audio.level(ms)` | rms, samples | mic check without a speaker |
 
 Pins: display SPI3 MOSI=21 SCLK=12 CS=14 DC=13; I2C port 1 SDA=47 SCL=48 at 100 kHz;
 XL9535 expander at 0x20 (P00 backlight, P01 camera reset, P02 KeyB, P14 KeyA);

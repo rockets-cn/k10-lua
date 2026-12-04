@@ -933,6 +933,8 @@ static const luaL_Reg audio_funcs[] = {
     {"play", k10_audio_play},
     {"stop", k10_audio_stop},
     {"volume", k10_audio_volume},
+    {"record", k10_audio_record},
+    {"level", k10_audio_level},
     {NULL, NULL},
 };
 
@@ -950,6 +952,21 @@ static void register_subtable(lua_State *L, int parent, const char *name, const 
     lua_newtable(L);
     luaL_setfuncs(L, funcs, 0);
     lua_setfield(L, parent, name);
+}
+
+bool k10_i2c_ready(void)
+{
+    return bus_ready();
+}
+
+esp_err_t k10_i2c_write_reg(uint8_t addr, uint8_t reg, uint8_t val)
+{
+    return i2c_write_reg(addr, reg, val);
+}
+
+esp_err_t k10_i2c_read_regs(uint8_t addr, uint8_t reg, uint8_t *buf, size_t len)
+{
+    return i2c_read_regs(addr, reg, buf, len);
 }
 
 void k10_register_modules(lua_State *L)
