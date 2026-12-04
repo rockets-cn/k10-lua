@@ -257,6 +257,40 @@ static esp_err_t mount_storage(void)
     return esp_vfs_fat_spiflash_mount_rw_wl(MOUNT_POINT, "storage", &cfg, &s_wl);
 }
 
+/* Apps run in their own task so the REPL stays usable while /storage/main.lua loops. */
+static void app_task(void *arg)
+{
+    (void)arg;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    lua_State *L = luaL_newstate();
+    if (!L) {
+        printf("ERR app: no memory for a Lua state\n");
+        vTaskDelete(NULL);
+        return;
+    }
+    luaL_openlibs(L);
+    if (luaL_dostring(L, "package.path = '/storage/?.lua;/storage/?/init.lua;' .. package.path") != LUA_OK) {
+        lua_pop(L, 1);
+    }
+    lua_pushcfunction(L, l_print);
+    lua_setglobal(L, "print");
+    k10_register_modules(L);
+    int base = lua_gettop(L);
+    int status = luaL_loadfile(L, MOUNT_POINT "/main.lua");
+    if (status == LUA_OK) {
+        status = lua_pcall(L, 0, LUA_MULTRET, 0);
+    }
+    if (status != LUA_OK) {
+        const char *msg = lua_tostring(L, -1);
+        printf("ERR app: %s\n", msg ? msg : "unknown error");
+        lua_settop(L, base);
+    }
+    printf("-- app finished\n");
+    fflush(stdout);
+    lua_close(L);
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     setvbuf(stdin, NULL, _IONBF, 0);
@@ -269,8 +303,9 @@ void app_main(void)
     fflush(stdout);
 
     if (access(MOUNT_POINT "/main.lua", R_OK) == 0) {
-        printf("-- running " MOUNT_POINT "/main.lua\n");
-        run_file(MOUNT_POINT "/main.lua");
+        printf("-- starting " MOUNT_POINT "/main.lua in its own task\n");
+        fflush(stdout);
+        xTaskCreate(app_task, "lua_app", 32768, NULL, 5, NULL);
     }
 
     static char line[LINE_MAX_LEN];

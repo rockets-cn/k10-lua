@@ -48,7 +48,8 @@ polls until the `> ` prompt or the boot banner appears.
 
 ## Writing scripts
 
-- `/storage/main.lua` runs once at boot; after that the board drops to the `> ` REPL.
+- `/storage/main.lua` is started at boot **in its own FreeRTOS task with its own Lua state**, so an
+app can loop forever while the `> ` REPL stays usable over USB. When the app returns, its task exits.
 - `package.path` starts with `/storage`, so modules load normally: `local foo = require("foo")`
   loads `/storage/foo.lua`. `dofile("/storage/bar.lua")` runs a file in place.
 - Files are flat: the protocol has no `mkdir`, keep every script at `/storage/<name>.lua`.
