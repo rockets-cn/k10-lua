@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
@@ -138,12 +139,16 @@ static void wb_gains(const uint8_t *base, int fw, int fh, float *gr, float *gg, 
         if (mg > 1.0) g = (float)(t / mg);
         if (mb > 1.0) b = (float)(t / mb);
     }
-    if (r < 0.4f) r = 0.4f;
-    if (r > 2.5f) r = 2.5f;
-    if (g < 0.4f) g = 0.4f;
-    if (g > 2.5f) g = 2.5f;
-    if (b < 0.4f) b = 0.4f;
-    if (b > 2.5f) b = 2.5f;
+    /* Partial correction only: full grey-world turns a red object cyan. */
+    r = sqrtf(r);
+    g = sqrtf(g);
+    b = sqrtf(b);
+    if (r < 0.85f) r = 0.85f;
+    if (r > 1.20f) r = 1.20f;
+    if (g < 0.85f) g = 0.85f;
+    if (g > 1.20f) g = 1.20f;
+    if (b < 0.85f) b = 0.85f;
+    if (b > 1.20f) b = 1.20f;
     *gr = r;
     *gg = g;
     *gb = b;
