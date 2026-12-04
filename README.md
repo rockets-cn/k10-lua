@@ -225,6 +225,8 @@ Not implemented: TTS, audio effects.
 - Colours are `0xRRGGBB`. The panel runs in RGB element order; BGR swapped red and blue.
 
 `examples/hardware_demo.lua` is the combined demo (frame, text, sensors, image, buttons, RGB).
+`examples/selftest.lua` checks every binding on the device and prints PASS/FAIL per area.
+`examples/demo_app.lua` is a small climate panel where A shoots a photo through the camera.
 
 ## Hardware bindings
 
