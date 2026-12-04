@@ -229,12 +229,14 @@ static int s_height = 240;
 static uint16_t *s_fill_buf = NULL;
 static size_t s_fill_px = 0;
 
+/* The panel reads bits [10:5] as blue and [4:0] as green (measured with a
+ * colour-bar test: green rendered blue and blue rendered green). */
 static uint16_t rgb565(int rgb)
 {
     int r = (rgb >> 16) & 0xFF;
     int g = (rgb >> 8) & 0xFF;
     int b = rgb & 0xFF;
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+    return (uint16_t)(((r & 0xF8) << 8) | ((b & 0xFC) << 3) | ((g & 0xF8) >> 3));
 }
 
 static int s_rot_mode = 1;

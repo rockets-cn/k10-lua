@@ -114,6 +114,41 @@ int k10_camera_gain(lua_State *L)
     return 3;
 }
 
+/* Grey-world white balance: sample the frame and return per-channel gains. */
+static void wb_gains(const uint8_t *base, int fw, int fh, float *gr, float *gg, float *gb)
+{
+    double sr = 0, sg = 0, sb = 0;
+    long n = 0;
+    for (int y = 0; y < fh; y += 4) {
+        const uint8_t *row = base + (size_t)y * fw * 2;
+        for (int x = 0; x < fw; x += 4) {
+            const uint8_t *px = row + (size_t)x * 2;
+            uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
+            sr += ((p >> 11) & 0x1F) << 3;
+            sg += ((p >> 5) & 0x3F) << 2;
+            sb += (p & 0x1F) << 3;
+            n++;
+        }
+    }
+    float r = 1.0f, g = 1.0f, b = 1.0f;
+    if (n > 0) {
+        double mr = sr / n, mg = sg / n, mb = sb / n;
+        double t = (mr + mg + mb) / 3.0;
+        if (mr > 1.0) r = (float)(t / mr);
+        if (mg > 1.0) g = (float)(t / mg);
+        if (mb > 1.0) b = (float)(t / mb);
+    }
+    if (r < 0.4f) r = 0.4f;
+    if (r > 2.5f) r = 2.5f;
+    if (g < 0.4f) g = 0.4f;
+    if (g > 2.5f) g = 2.5f;
+    if (b < 0.4f) b = 0.4f;
+    if (b > 2.5f) b = 2.5f;
+    *gr = r;
+    *gg = g;
+    *gb = b;
+}
+
 int k10_camera_capture(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
@@ -148,6 +183,8 @@ int k10_camera_capture(lua_State *L)
         return push_err(L, "no memory");
     }
     const uint8_t *base = (const uint8_t *)fb->buf;
+    float wr = 1.0f, wg = 1.0f, wb = 1.0f;
+    wb_gains(base, fw, fh, &wr, &wg, &wb);
     for (int y = 0; y < oh; y++) {
         int sy = (int)((int64_t)y * fh / oh);
         const uint8_t *src = base + (size_t)sy * fw * 2;
@@ -156,9 +193,9 @@ int k10_camera_capture(lua_State *L)
             const uint8_t *px = src + (size_t)sx * 2;
             /* esp32-camera stores RGB565 little-endian in the frame buffer. */
             uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
-            float cr = ((p >> 11) & 0x1F) * 255.0f / 31.0f * s_gain[0];
-            float cg = ((p >> 5) & 0x3F) * 255.0f / 63.0f * s_gain[1];
-            float cb = (p & 0x1F) * 255.0f / 31.0f * s_gain[2];
+            float cr = ((p >> 11) & 0x1F) * 255.0f / 31.0f * s_gain[0] * wr;
+            float cg = ((p >> 5) & 0x3F) * 255.0f / 63.0f * s_gain[1] * wg;
+            float cb = (p & 0x1F) * 255.0f / 31.0f * s_gain[2] * wb;
             row[x * 3 + 0] = (uint8_t)(cr < 0 ? 0 : (cr > 255 ? 255 : cr));
             row[x * 3 + 1] = (uint8_t)(cg < 0 ? 0 : (cg > 255 ? 255 : cg));
             row[x * 3 + 2] = (uint8_t)(cb < 0 ? 0 : (cb > 255 ? 255 : cb));
@@ -265,6 +302,11 @@ int k10_camera_preview(lua_State *L)
         return push_err(L, "no preview buffer");
     }
     const uint8_t *base = (const uint8_t *)fb->buf;
+    static float pwr = 1.0f, pwg = 1.0f, pwb = 1.0f;
+    static int tick = 0;
+    if (tick++ % 20 == 0) {
+        wb_gains(base, fw, fh, &pwr, &pwg, &pwb);
+    }
     for (int dy = 0; dy < oh; dy++) {
         int sy = (int)((int64_t)dy * fh / oh);
         const uint8_t *src = base + (size_t)sy * fw * 2;
@@ -273,16 +315,16 @@ int k10_camera_preview(lua_State *L)
             int sx = (int)((int64_t)dx * fw / ow);
             const uint8_t *px = src + (size_t)sx * 2;
             uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
-            int r = (int)(((p >> 11) & 0x1F) * s_gain[0]);
-            int g = (int)(((p >> 5) & 0x3F) * s_gain[1]);
-            int b = (int)((p & 0x1F) * s_gain[2]);
+            int r = (int)(((p >> 11) & 0x1F) * s_gain[0] * pwr);
+            int g = (int)(((p >> 5) & 0x3F) * s_gain[1] * pwg);
+            int b = (int)((p & 0x1F) * s_gain[2] * pwb);
             if (r > 31) r = 31;
             if (g > 63) g = 63;
             if (b > 31) b = 31;
             uint8_t r8 = (uint8_t)(r << 3);
             uint8_t g8 = (uint8_t)(g << 2);
             uint8_t b8 = (uint8_t)(b << 3);
-            dst[dx] = (uint16_t)(((r8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (b8 >> 3));
+            dst[dx] = (uint16_t)(((r8 & 0xF8) << 8) | ((b8 & 0xFC) << 3) | ((g8 & 0xF8) >> 3));
         }
     }
     esp_camera_fb_return(fb);
