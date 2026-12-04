@@ -324,7 +324,8 @@ int k10_camera_preview(lua_State *L)
             uint8_t r8 = (uint8_t)(r << 3);
             uint8_t g8 = (uint8_t)(g << 2);
             uint8_t b8 = (uint8_t)(b << 3);
-            dst[dx] = (uint16_t)(((r8 & 0xF8) << 8) | ((b8 & 0xFC) << 3) | ((g8 & 0xF8) >> 3));
+            uint16_t t2 = (uint16_t)(((b8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (r8 >> 3));
+            dst[dx] = (uint16_t)((t2 << 8) | (t2 >> 8));
         }
     }
     if (dump) {
