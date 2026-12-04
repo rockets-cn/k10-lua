@@ -264,6 +264,23 @@ bool k10_spi_bus_ready(void)
     return true;
 }
 
+/* mode is a bitmask: 4 = swap_xy, 2 = mirror_x, 1 = mirror_y */
+static void apply_rotation(int mode)
+{
+    mode &= 7;
+    s_rot_mode = mode;
+    bool swap = (mode & 4) != 0;
+    esp_lcd_panel_swap_xy(s_panel, swap);
+    esp_lcd_panel_mirror(s_panel, (mode & 2) != 0, (mode & 1) != 0);
+    if (swap) {
+        s_width = 320;
+        s_height = 240;
+    } else {
+        s_width = 240;
+        s_height = 320;
+    }
+}
+
 static bool display_init(void)
 {
     if (s_panel) {
@@ -339,19 +356,19 @@ static void display_fill_area(int x, int y, int w, int h, uint16_t color)
     if (w <= 0 || h <= 0) {
         return;
     }
-    int rows = (int)(s_fill_px / (size_t)(w > 0 ? w : 1));
-    if (rows < 1) {
-        rows = 1;
+    /* One buffer per call: the SPI panel keeps using it until the transfer
+     * completes, so a reused scratch buffer shows up as torn pixels. */
+    size_t px = (size_t)w * h;
+    uint16_t *buf = heap_caps_malloc(px * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        return;
     }
-    for (int i = 0; i < w * rows; i++) {
-        s_fill_buf[i] = color;
+    for (size_t i = 0; i < px; i++) {
+        buf[i] = color;
     }
-    int done = 0;
-    while (done < h) {
-        int band = (h - done < rows) ? (h - done) : rows;
-        esp_lcd_panel_draw_bitmap(s_panel, x, y + done, x + w, y + done + band, s_fill_buf);
-        done += band;
-    }
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+    vTaskDelay(pdMS_TO_TICKS(5 + (int)(px / 20000)));
+    heap_caps_free(buf);
 }
 
 /* ------------------------------------------------------------------ */
@@ -836,9 +853,13 @@ static int l_display_image(lua_State *L)
     const char *path = luaL_checkstring(L, 1);
     int ox = (int)luaL_optinteger(L, 2, 0);
     int oy = (int)luaL_optinteger(L, 3, 0);
-    if (!display_init()) return push_err(L, ESP_FAIL);
+    if (!display_init()) {
+        return push_err(L, ESP_FAIL);
+    }
     FILE *f = fopen(path, "rb");
-    if (!f) return push_err(L, ESP_ERR_NOT_FOUND);
+    if (!f) {
+        return push_err(L, ESP_ERR_NOT_FOUND);
+    }
     char magic[3] = {0};
     if (fscanf(f, "%2s", magic) != 1 || strcmp(magic, "P6") != 0) {
         fclose(f);
@@ -867,8 +888,13 @@ static int l_display_image(lua_State *L)
         return 2;
     }
     uint8_t *rgb = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!rgb) rgb = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
-    if (!rgb) { fclose(f); return push_err(L, ESP_ERR_NO_MEM); }
+    if (!rgb) {
+        rgb = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    }
+    if (!rgb) {
+        fclose(f);
+        return push_err(L, ESP_ERR_NO_MEM);
+    }
     fgetc(f);
     size_t got = fread(rgb, 1, bytes, f);
     fclose(f);
@@ -878,47 +904,32 @@ static int l_display_image(lua_State *L)
         lua_pushstring(L, "truncated PPM data");
         return 2;
     }
-    uint16_t *line = heap_caps_malloc((size_t)w * sizeof(uint16_t), MALLOC_CAP_DMA);
-    if (!line) { heap_caps_free(rgb); return push_err(L, ESP_ERR_NO_MEM); }
-    for (int row = 0; row < h; row++) {
-        const uint8_t *src = rgb + (size_t)row * w * 3;
-        for (int col = 0; col < w; col++) {
-            line[col] = rgb565((src[col * 3] << 16) | (src[col * 3 + 1] << 8) | src[col * 3 + 2]);
-        }
-        esp_lcd_panel_draw_bitmap(s_panel, ox, oy + row, ox + w, oy + row + 1, line);
+    /* Convert into one PSRAM buffer and blit in a single transfer: the panel
+     * keeps reading the buffer until the SPI transfer finishes. */
+    uint16_t *buf = heap_caps_malloc((size_t)w * h * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        heap_caps_free(rgb);
+        return push_err(L, ESP_ERR_NO_MEM);
     }
-    heap_caps_free(line);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        buf[i] = rgb565((rgb[i * 3] << 16) | (rgb[i * 3 + 1] << 8) | rgb[i * 3 + 2]);
+    }
     heap_caps_free(rgb);
+    esp_lcd_panel_draw_bitmap(s_panel, ox, oy, ox + w, oy + h, buf);
+    vTaskDelay(pdMS_TO_TICKS(10 + (int)((size_t)w * h / 15000)));
+    heap_caps_free(buf);
     lua_pushboolean(L, 1);
     lua_pushinteger(L, w);
     lua_pushinteger(L, h);
     return 3;
 }
 
-
-/* Orientation is a runtime knob: the panel is 240x320 native, the K10 is used landscape. */
-/* mode is a bitmask: 4 = swap_xy, 2 = mirror_x, 1 = mirror_y */
-static void apply_rotation(int mode)
-{
-    mode &= 7;
-    s_rot_mode = mode;
-    bool swap = (mode & 4) != 0;
-    esp_lcd_panel_swap_xy(s_panel, swap);
-    esp_lcd_panel_mirror(s_panel, (mode & 2) != 0, (mode & 1) != 0);
-    /* The panel scans out 240x320 natively; swap_xy makes it landscape. */
-    if (swap) {
-        s_width = 320;
-        s_height = 240;
-    } else {
-        s_width = 240;
-        s_height = 320;
-    }
-}
-
 static int l_display_rotate(lua_State *L)
 {
     int mode = (int)luaL_optinteger(L, 1, s_rot_mode);
-    if (!display_init()) return push_err(L, ESP_FAIL);
+    if (!display_init()) {
+        return push_err(L, ESP_FAIL);
+    }
     apply_rotation(mode);
     lua_pushinteger(L, s_width);
     lua_pushinteger(L, s_height);
