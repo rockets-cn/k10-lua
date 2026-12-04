@@ -1062,6 +1062,8 @@ static const luaL_Reg camera_funcs[] = {
     {"info", k10_camera_info},
     {"capture", k10_camera_capture},
     {"preview", k10_camera_preview},
+    {"reg", k10_camera_reg},
+    {"frames", k10_camera_frames},
     {"gain", k10_camera_gain},
     {"ae", k10_camera_ae},
     {"exposure", k10_camera_ae},
@@ -1147,6 +1149,22 @@ static uint16_t *band_buffer(int width, int rows)
         s_band_rows = s_band ? need : 0;
     }
     return s_band;
+}
+
+uint16_t *k10_display_dma_buffer(size_t pixels)
+{
+    return band_buffer(1, (int)pixels);
+}
+
+bool k10_display_blit(int x, int y, int w, int h, const uint16_t *buf)
+{
+    if (!display_init()) {
+        return false;
+    }
+    lcd_start_transfer();
+    esp_lcd_panel_draw_bitmap(s_panel, x, y, x + w, y + h, buf);
+    lcd_wait_done();
+    return true;
 }
 
 bool k10_display_draw_rgb565(int x, int y, int w, int h, const uint16_t *buf)

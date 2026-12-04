@@ -11,6 +11,8 @@ bool k10_i2c_ready(void);
 bool k10_spi_bus_ready(void);
 bool k10_display_draw_rgb565(int x, int y, int w, int h, const uint16_t *buf);
 int k10_display_width(void);
+uint16_t *k10_display_dma_buffer(size_t pixels);
+bool k10_display_blit(int x, int y, int w, int h, const uint16_t *buf);
 int k10_display_height(void);
 #include "driver/i2c_master.h"
 i2c_master_bus_handle_t k10_i2c_bus(void);

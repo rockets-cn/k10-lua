@@ -65,7 +65,7 @@ int k10_camera_init(lua_State *L)
         .jpeg_quality = 12,
         .fb_count = 2,
         .fb_location = CAMERA_FB_IN_PSRAM,
-        .grab_mode = CAMERA_GRAB_LATEST,
+        .grab_mode = CAMERA_GRAB_WHEN_EMPTY,
     };
     esp_err_t err = esp_camera_init(&cfg);
     if (err != ESP_OK) {
@@ -78,6 +78,12 @@ int k10_camera_init(lua_State *L)
         s_h = resolution[s->status.framesize].height;
         ESP_LOGI(TAG, "sensor pid=0x%02x %dx%d", s->id.PID, s_w, s_h);
     }
+    /* Shorter vertical blanking lifts the stream from 12 to 14 fps; smaller
+     * values stop frame delivery altogether. */
+    k10_i2c_write_reg(0x3C, 0xFE, 0x00);
+    k10_i2c_write_reg(0x3C, 0x07, 0x00);
+    k10_i2c_write_reg(0x3C, 0x08, 0x80);
+    k10_i2c_write_reg(0x3C, 0xFE, 0x00);
     /* Factory default exposure blows out indoor scenes; 0x30 is a sane start. */
     k10_i2c_write_reg(0x3C, 0xFE, 0x01);
     k10_i2c_write_reg(0x3C, 0x13, 0x30);
@@ -267,24 +273,44 @@ int k10_camera_test_pattern(lua_State *L)
 }
 
 /* Live preview: grab a frame and blit it straight to the panel. */
-int k10_camera_preview(lua_State *L)
+static volatile bool s_prev_run = false;
+static TaskHandle_t s_prev_task = NULL;
+static volatile int s_prev_x = 0, s_prev_y = 0, s_prev_w = 240;
+static volatile unsigned s_prev_frames = 0;
+static float s_pwr = 1.0f, s_pwg = 1.0f, s_pwb = 1.0f;
+
+/* 32K-entry RGB565 -> panel BGR565 lookup, rebuilt when the gains change. */
+static uint16_t *s_lut = NULL;
+
+static bool lut_ready(const int *wbr, const int *wbg, const int *wbb)
 {
-    int x = (int)luaL_optinteger(L, 1, 0);
-    int y = (int)luaL_optinteger(L, 2, 0);
-    int out_w = (int)luaL_optinteger(L, 3, 240);
-    const char *dump = luaL_optstring(L, 4, NULL);
-    if (!s_ready) {
-        return push_err(L, "camera not initialised");
+    if (!s_lut) {
+        s_lut = heap_caps_malloc(65536 * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_lut) {
+            return false;
+        }
     }
-    if (out_w < 16) {
-        out_w = 16;
+    for (int v = 0; v < 65536; v++) {
+        int r = ((((v >> 11) & 0x1F) * *wbr) >> 8);
+        int g = ((((v >> 5) & 0x3F) * *wbg) >> 8);
+        int b = (((v & 0x1F) * *wbb) >> 8);
+        if (r > 31) r = 31;
+        if (g > 63) g = 63;
+        if (b > 31) b = 31;
+        uint8_t r8 = (uint8_t)(r << 3);
+        uint8_t g8 = (uint8_t)(g << 2);
+        uint8_t b8 = (uint8_t)(b << 3);
+        uint16_t t = (uint16_t)(((b8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (r8 >> 3));
+        s_lut[v] = (uint16_t)((t << 8) | (t >> 8));
     }
-    if (out_w > k10_display_width()) {
-        out_w = k10_display_width();
-    }
+    return true;
+}
+
+static bool preview_frame(int x, int y, int out_w, const char *dump)
+{
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
-        return push_err(L, "frame grab failed");
+        return false;
     }
     int fw = (int)fb->width;
     int fh = (int)fb->height;
@@ -293,63 +319,124 @@ int k10_camera_preview(lua_State *L)
     if (y + oh > k10_display_height()) {
         oh = k10_display_height() - y;
     }
-    size_t need = (size_t)ow * (size_t)oh;
-    /* A fresh buffer per frame: the panel keeps reading it until the SPI
-     * transfer completes, so reusing one shows stale or torn pixels. */
-    uint16_t *buf = heap_caps_malloc(need * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        esp_camera_fb_return(fb);
-        return push_err(L, "no preview buffer");
+    if (ow > k10_display_width()) {
+        ow = k10_display_width();
     }
     const uint8_t *base = (const uint8_t *)fb->buf;
-    static float pwr = 1.0f, pwg = 1.0f, pwb = 1.0f;
-    static int tick = 0;
-    if (tick++ % 20 == 0) {
-        wb_gains(base, fw, fh, &pwr, &pwg, &pwb);
+    static int wb_tick = 0;
+    if (wb_tick++ % 15 == 0) {
+        wb_gains(base, fw, fh, &s_pwr, &s_pwg, &s_pwb);
+        const int wbr = (int)(s_pwr * s_gain[0] * 256.0f);
+        const int wbg = (int)(s_pwg * s_gain[1] * 256.0f);
+        const int wbb = (int)(s_pwb * s_gain[2] * 256.0f);
+        lut_ready(&wbr, &wbg, &wbb);
     }
-    for (int dy = 0; dy < oh; dy++) {
-        int sy = (int)((int64_t)dy * fh / oh);
-        const uint8_t *src = base + (size_t)sy * fw * 2;
-        uint16_t *dst = buf + (size_t)dy * ow;
-        for (int dx = 0; dx < ow; dx++) {
-            int sx = (int)((int64_t)dx * fw / ow);
-            const uint8_t *px = src + (size_t)sx * 2;
-            uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
-            int r = (int)(((p >> 11) & 0x1F) * s_gain[0] * pwr);
-            int g = (int)(((p >> 5) & 0x3F) * s_gain[1] * pwg);
-            int b = (int)((p & 0x1F) * s_gain[2] * pwb);
-            if (r > 31) r = 31;
-            if (g > 63) g = 63;
-            if (b > 31) b = 31;
-            uint8_t r8 = (uint8_t)(r << 3);
-            uint8_t g8 = (uint8_t)(g << 2);
-            uint8_t b8 = (uint8_t)(b << 3);
-            uint16_t t2 = (uint16_t)(((b8 & 0xF8) << 8) | ((g8 & 0xFC) << 3) | (r8 >> 3));
-            dst[dx] = (uint16_t)((t2 << 8) | (t2 >> 8));
+    enum { BAND_ROWS = 30 };
+    uint16_t *band = k10_display_dma_buffer((size_t)ow * BAND_ROWS);
+    if (!band) {
+        esp_camera_fb_return(fb);
+        return false;
+    }
+    FILE *df = dump ? fopen(dump, "wb") : NULL;
+    if (df) {
+        fprintf(df, "P6\n%d %d\n255\n", ow, oh);
+    }
+    for (int row = 0; row < oh; row += BAND_ROWS) {
+        int rows = oh - row;
+        if (rows > BAND_ROWS) {
+            rows = BAND_ROWS;
         }
-    }
-    if (dump) {
-        FILE *df = fopen(dump, "wb");
-        if (df) {
-            fprintf(df, "P6\n%d %d\n255\n", ow, oh);
-            for (int i = 0; i < ow * oh; i++) {
-                uint16_t v = buf[i];
-                uint8_t r8 = (uint8_t)((v >> 8) & 0xF8);
-                uint8_t b8 = (uint8_t)((v >> 3) & 0xFC);
-                uint8_t g8 = (uint8_t)((v << 3) & 0xF8);
-                fputc(r8, df);
-                fputc(g8, df);
-                fputc(b8, df);
+        for (int dy = 0; dy < rows; dy++) {
+            int sy = (int)((int64_t)(row + dy) * fh / oh);
+            const uint8_t *src = base + (size_t)sy * fw * 2;
+            uint16_t *dst = band + (size_t)dy * ow;
+            for (int dx = 0; dx < ow; dx++) {
+                int sx = (int)((int64_t)dx * fw / ow);
+                const uint8_t *px = src + (size_t)sx * 2;
+                uint16_t p = (uint16_t)((px[0] << 8) | px[1]);
+                uint16_t out = s_lut ? s_lut[p] : 0;
+                dst[dx] = out;
+                if (df) {
+                    uint16_t t2 = (uint16_t)((out << 8) | (out >> 8));
+                    fputc((uint8_t)((t2 >> 8) & 0xF8), df);
+                    fputc((uint8_t)((t2 >> 3) & 0xFC), df);
+                    fputc((uint8_t)((t2 << 3) & 0xF8), df);
+                }
             }
-            fclose(df);
         }
+        k10_display_blit(x, y + row, ow, rows, band);
+    }
+    if (df) {
+        fclose(df);
     }
     esp_camera_fb_return(fb);
-    if (!k10_display_draw_rgb565(x, y, ow, oh, buf)) {
-        return push_err(L, "no display");
+    s_prev_frames++;
+    return true;
+}
+
+static void preview_task(void *arg)
+{
+    while (s_prev_run) {
+        if (!preview_frame(s_prev_x, s_prev_y, s_prev_w, NULL)) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
     }
-    heap_caps_free(buf);
-    lua_pushinteger(L, ow);
-    lua_pushinteger(L, oh);
+    s_prev_task = NULL;
+    vTaskDelete(NULL);
+}
+
+int k10_camera_frames(lua_State *L)
+{
+    lua_pushinteger(L, (lua_Integer)s_prev_frames);
+    return 1;
+}
+
+int k10_camera_reg(lua_State *L)
+{
+    int page = (int)luaL_optinteger(L, 1, 0);
+    int addr = (int)luaL_checkinteger(L, 2);
+    int value = (int)luaL_checkinteger(L, 3);
+    k10_i2c_write_reg(0x3C, 0xFE, (uint8_t)(page & 0xFF));
+    esp_err_t err = k10_i2c_write_reg(0x3C, (uint8_t)(addr & 0xFF), (uint8_t)(value & 0xFF));
+    k10_i2c_write_reg(0x3C, 0xFE, 0x00);
+    lua_pushboolean(L, err == ESP_OK);
+    return 1;
+}
+
+/* preview(x, y, w [, dump]) draws one frame; preview(true) starts the
+ * background task that keeps drawing, preview(false) stops it. */
+int k10_camera_preview(lua_State *L)
+{
+    if (!s_ready) {
+        return push_err(L, "camera not initialised");
+    }
+    if (lua_isboolean(L, 1)) {
+        bool run = lua_toboolean(L, 1);
+        int x = (int)luaL_optinteger(L, 2, 0);
+        int y = (int)luaL_optinteger(L, 3, 0);
+        int w = (int)luaL_optinteger(L, 4, 240);
+        if (run) {
+            s_prev_x = x;
+            s_prev_y = y;
+            s_prev_w = w;
+            if (!s_prev_run) {
+                s_prev_run = true;
+                xTaskCreatePinnedToCore(preview_task, "cam_preview", 4096, NULL, 4, &s_prev_task, 1);
+            }
+        } else {
+            s_prev_run = false;
+        }
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+    int x = (int)luaL_optinteger(L, 1, 0);
+    int y = (int)luaL_optinteger(L, 2, 0);
+    int w = (int)luaL_optinteger(L, 3, 240);
+    const char *dump = luaL_optstring(L, 4, NULL);
+    if (!preview_frame(x, y, w, dump)) {
+        return push_err(L, "frame grab failed");
+    }
+    lua_pushinteger(L, w);
+    lua_pushinteger(L, (int)(s_h * w / s_w));
     return 2;
 }
