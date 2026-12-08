@@ -1,0 +1,33 @@
+name: K10 Lua CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pyserial==3.5
+      - run: python -m unittest discover -s tests -v
+      - name: Test staged writes and rollback
+        run: |
+          src="$PWD"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cc -std=c11 -Wall -Wextra -Werror -I main tests/test_upload.c main/k10_upload.c -Wl,--wrap=rename,--wrap=fclose -o "$work/test_upload"
+          cd "$work"
+          "$work/test_upload"
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ESP32-S3 from clean checkout
+        run: |
+          . /opt/esp/idf/export.sh
+          IDF_TARGET=esp32s3 idf.py build

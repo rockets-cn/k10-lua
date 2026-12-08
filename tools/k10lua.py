@@ -20,6 +20,13 @@ import time
 import serial
 
 
+MAX_UPLOAD_BYTES = 262144
+
+
+class ProtocolError(RuntimeError):
+    pass
+
+
 def find_port():
     for pat in ("/dev/cu.usbmodem*", "/dev/ttyACM*", "/dev/ttyUSB*", "COM*"):
         hits = sorted(glob.glob(pat))
@@ -36,18 +43,20 @@ class Device:
         self.ser.port = port
         self.ser.baudrate = baud
         self.ser.timeout = 0.2
+        self.ser.write_timeout = 10
         self.ser.dtr = False
         self.ser.rts = False
         self.ser.open()
         self.timeout = timeout
+        self.pending = b""
 
     def close(self):
         self.ser.close()
 
     def _read_until(self, needles, timeout=None):
-        deadline = time.time() + (timeout or self.timeout)
-        buf = b""
-        while time.time() < deadline:
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        buf, self.pending = self.pending, b""
+        while time.monotonic() < deadline:
             chunk = self.ser.read(4096)
             if chunk:
                 buf += chunk
@@ -59,9 +68,9 @@ class Device:
     def sync(self, timeout=None):
         # The chip reboots when the port is opened, so probe until the prompt or
         # the boot banner shows up instead of waiting for a single prompt.
-        deadline = time.time() + (timeout or self.timeout)
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         buf = b""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             self.ser.write(b"\n")
             chunk = self.ser.read(4096)
             if chunk:
@@ -71,15 +80,47 @@ class Device:
             time.sleep(0.2)
         raise TimeoutError("no prompt; got %r" % buf[-200:])
 
+    def _reply(self, expected, *, errors=(b"ERR ",), timeout=None):
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        output = bytearray()
+        while time.monotonic() < deadline:
+            raw, newline, rest = self.pending.partition(b"\n")
+            if not newline:
+                self.pending += self.ser.read(4096)
+                continue
+            self.pending = rest
+            output.extend(raw + newline)
+            line = raw.rstrip(b"\r")
+            if line.startswith(b"> "):
+                line = line[2:]
+            if any(line.startswith(prefix) for prefix in errors):
+                raise ProtocolError(line.decode(errors="replace"))
+            if expected(line):
+                return bytes(output)
+        raise TimeoutError("no command reply; last bytes: %r" % ((output + self.pending)[-200:],))
+
     def command(self, line, wait=(b"OK ", b"ERR "), timeout=None):
         self.ser.write(line.encode() + b"\n")
-        return self._read_until(list(wait), timeout=timeout)
+        if wait == (b">>>EOF", b"ERR "):
+            return self._reply(lambda reply: reply == b">>>EOF", errors=(b"ERR open ",), timeout=timeout)
+        success, failure = wait
+        def matches(reply):
+            return reply == success or reply.startswith(success.rstrip() + b" ")
+        return self._reply(matches, errors=(failure,), timeout=timeout)
 
     def put(self, remote, data, timeout=None):
-        self.ser.write(("#put %s %d\n" % (remote, len(data))).encode())
-        self._read_until([b"READY"], timeout=timeout)
-        self.ser.write(data)
-        return self._read_until([b"OK put", b"ERR "], timeout=timeout)
+        encoded = remote.encode()
+        if not encoded or len(encoded) > 191 or any(c <= 32 or c == 127 for c in encoded):
+            raise ValueError("upload path must be 1–191 bytes with no whitespace/control characters")
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f"upload exceeds the {MAX_UPLOAD_BYTES}-byte firmware limit")
+        size = str(len(data)).encode()
+        self.ser.write(b"#put " + encoded + b" " + size + b"\n")
+        self._reply(lambda line: line == b"READY", timeout=timeout)
+        if data and self.ser.write(data) != len(data):
+            raise ProtocolError("serial payload write was incomplete")
+        expected = b"OK put " + encoded + b" " + size
+        return self._reply(lambda line: line == expected, timeout=timeout)
 
     def exec(self, code, timeout=None):
         # A bare "> " is already buffered when the line is sent, so wait for an
@@ -115,15 +156,16 @@ def main():
     sub.add_parser("repl")
 
     args = ap.parse_args()
-    dev = Device(args.port or find_port(), args.baud)
+    dev = None
     try:
+        dev = Device(args.port or find_port(), args.baud)
         dev.sync()
         if args.cmd == "ls":
             out = dev.command("#ls", wait=(b"OK ls", b"ERR "))
         elif args.cmd == "put":
             remote = args.remote or ("/storage/" + os.path.basename(args.local))
             with open(args.local, "rb") as f:
-                data = f.read()
+                data = f.read(MAX_UPLOAD_BYTES + 1)
             out = dev.put(remote, data, timeout=30.0)
             if args.run:
                 out += dev.command("#run " + remote, wait=(b"OK run", b"ERR run"), timeout=30.0)
@@ -141,8 +183,15 @@ def main():
             return 0
         sys.stdout.write(out.decode(errors="replace"))
         return 0
+    except (OSError, ProtocolError, ValueError, serial.SerialException) as exc:
+        print(f"k10lua: {exc}", file=sys.stderr)
+        return 1
     finally:
-        dev.close()
+        if dev is not None:
+            try:
+                dev.close()
+            except (OSError, serial.SerialException):
+                pass
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -11,12 +13,14 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "driver/usb_serial_jtag_vfs.h"
 
 #include "lua.h"
 #include "lualib.h"
 #include "lauxlib.h"
 
 #include "k10_modules.h"
+#include "k10_upload.h"
 
 static const char *TAG = "k10lua";
 static wl_handle_t s_wl = WL_INVALID_HANDLE;
@@ -149,43 +153,62 @@ static void cmd_ls(const char *dir)
 
 static void cmd_put(char *args)
 {
-    char path[192];
-    int size = 0;
-    if (sscanf(args, "%191s %d", path, &size) != 2 || size < 0 || size > 262144) {
+    char *separator = strpbrk(args, " \t");
+    char size_arg[16], extra;
+    char *end = NULL;
+    if (!separator || separator - args > K10_UPLOAD_MAX_PATH
+        || sscanf(separator, "%15s %c", size_arg, &extra) != 1) {
         printf("ERR put usage\n");
+        return;
+    }
+    *separator = '\0';
+    const char *path = args;
+    errno = 0;
+    long size = strtol(size_arg, &end, 10);
+    if (errno || end == size_arg || *end || size < 0 || size > K10_UPLOAD_MAX_BYTES) {
+        printf("ERR put size\n");
+        return;
+    }
+
+    k10_upload_t upload = {0};
+    const char *err = k10_upload_begin(&upload, path);
+    if (err) {
+        printf("ERR put %s\n", err);
         return;
     }
     printf("READY\n");
     fflush(stdout);
-    FILE *f = fopen(path, "wb");
-    if (!f) {
-        printf("ERR open %s\n", path);
-        return;
-    }
+
     char buf[256];
-    int left = size;
-    int ok = 1;
-    int idle = 0;
+    long left = size;
+    TickType_t last_rx = xTaskGetTickCount();
+    int write_ok = 1;
     while (left > 0) {
-        size_t want = (size_t)(left < (int)sizeof(buf) ? left : (int)sizeof(buf));
-        size_t got = fread(buf, 1, want, stdin);
-        if (got == 0) {
-            if (++idle > 500) {
-                ok = 0;
+        size_t want = left < (long)sizeof(buf) ? (size_t)left : sizeof(buf);
+        ssize_t got = read(STDIN_FILENO, buf, want);
+        if (got <= 0) {
+            if (xTaskGetTickCount() - last_rx >= pdMS_TO_TICKS(5000)) {
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
-        idle = 0;
-        fwrite(buf, 1, got, f);
-        left -= (int)got;
+        last_rx = xTaskGetTickCount();
+        if (write_ok && fwrite(buf, 1, (size_t)got, upload.file) != (size_t)got) {
+            /* Drain the rest of the payload before re-entering the line protocol. */
+            write_ok = 0;
+        }
+        left -= got;
     }
-    fclose(f);
-    if (!ok) {
-        printf("ERR short read (%d bytes missing)\n", left);
+    err = k10_upload_finish(&upload, left == 0 && write_ok);
+    if (left != 0) {
+        printf("ERR put short read (%ld bytes missing)\n", left);
+    } else if (!write_ok) {
+        printf("ERR put write failed\n");
+    } else if (err) {
+        printf("ERR put %s\n", err);
     } else {
-        printf("OK put %s %d\n", path, size);
+        printf("OK put %s %ld\n", path, size);
     }
     fflush(stdout);
 }
@@ -318,6 +341,11 @@ static void app_task(void *arg)
 void app_main(void)
 {
     setvbuf(stdin, NULL, _IONBF, 0);
+    /* The USB console defaults to CR translation; upload data must be unmodified. */
+    usb_serial_jtag_vfs_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
+    if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) {
+        ESP_LOGW(TAG, "USB input could not be set nonblocking");
+    }
     esp_err_t err = mount_storage();
     if (err != ESP_OK) {
         printf("ERR mount storage: %s\n", esp_err_to_name(err));
@@ -326,6 +354,12 @@ void app_main(void)
     printf("k10lua ready: %s, scripts at %s\n", LUA_VERSION, MOUNT_POINT);
     fflush(stdout);
 
+    if (err == ESP_OK) {
+        const char *recovery = k10_upload_recover(MOUNT_POINT "/main.lua");
+        if (recovery) {
+            printf("ERR main.lua upload recovery: %s\n", recovery);
+        }
+    }
     int have_main = access(MOUNT_POINT "/main.lua", R_OK) == 0;
     if (have_main) {
         printf("-- starting " MOUNT_POINT "/main.lua in its own task\n");
