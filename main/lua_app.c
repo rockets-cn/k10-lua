@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -11,7 +10,6 @@
 #include "freertos/task.h"
 
 #include "esp_err.h"
-#include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "driver/usb_serial_jtag_vfs.h"
 
@@ -22,7 +20,6 @@
 #include "k10_modules.h"
 #include "k10_upload.h"
 
-static const char *TAG = "k10lua";
 static wl_handle_t s_wl = WL_INVALID_HANDLE;
 static lua_State *s_L = NULL;
 
@@ -343,9 +340,9 @@ void app_main(void)
     setvbuf(stdin, NULL, _IONBF, 0);
     /* The USB console defaults to CR translation; upload data must be unmodified. */
     usb_serial_jtag_vfs_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
-    if (fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) < 0) {
-        ESP_LOGW(TAG, "USB input could not be set nonblocking");
-    }
+    /* With IDF's driverless USB console, the raw byte probe is already
+     * nonblocking. O_NONBLOCK would skip that probe and check only the RX
+     * ring buffer, which does not exist without an installed driver. */
     esp_err_t err = mount_storage();
     if (err != ESP_OK) {
         printf("ERR mount storage: %s\n", esp_err_to_name(err));
