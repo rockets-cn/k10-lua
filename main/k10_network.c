@@ -535,7 +535,8 @@ static esp_err_t download_update(const char *url, const char *ca)
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!slot) return ESP_ERR_NOT_FOUND;
     const esp_http_client_config_t cfg = {
-        .url = url, .timeout_ms = 8000, .disable_auto_redirect = true,
+        .url = url, .timeout_ms = 12000, .buffer_size = 4096,
+        .disable_auto_redirect = true,
         .cert_pem = ca, .crt_bundle_attach = !ca ? esp_crt_bundle_attach : NULL,
     };
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -550,16 +551,19 @@ static esp_err_t download_update(const char *url, const char *ca)
         else if (declared > slot->size) err = ESP_ERR_INVALID_SIZE;
     }
     if (err == ESP_OK) {
-        err = esp_ota_begin(slot, declared > 0 ? (size_t)declared : OTA_WITH_SEQUENTIAL_WRITES, &ota);
+        /* Erase as data arrives instead of stalling TLS for a whole-slot erase. */
+        err = esp_ota_begin(slot, OTA_WITH_SEQUENTIAL_WRITES, &ota);
         started = err == ESP_OK;
     }
     char *buf = NULL;
     if (err == ESP_OK && !(buf = malloc(4096))) err = ESP_ERR_NO_MEM;
     size_t used = 0;
-    int64_t deadline = esp_timer_get_time() + 180000000;
+    int64_t deadline = esp_timer_get_time() + 240000000;
     while (err == ESP_OK) {
         if (esp_timer_get_time() >= deadline) { err = ESP_ERR_TIMEOUT; break; }
         int n = esp_http_client_read(client, buf, 4096);
+        /* A temporary read timeout does not invalidate an ongoing download. */
+        if (n == -ESP_ERR_HTTP_EAGAIN) continue;
         if (n < 0) { err = ESP_FAIL; break; }
         if (!n) break;
         if ((size_t)n > slot->size - used) { err = ESP_ERR_INVALID_SIZE; break; }
