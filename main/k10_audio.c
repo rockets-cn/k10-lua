@@ -77,7 +77,23 @@ static esp_err_t es7243e_init(void)
     return ESP_OK;
 }
 
-/* Create or reconfigure I2S0. need_input adds the RX half (codec must be inited first). */
+/* I2S std initialization is one-shot per handle. A rate/duplex change
+ * gets fresh handles; do not call init_std_mode on disabled old handles. */
+static void audio_release(void)
+{
+    if (s_tx) {
+        i2s_channel_disable(s_tx);
+        i2s_del_channel(s_tx);
+        s_tx = NULL;
+    }
+    if (s_rx) {
+        i2s_channel_disable(s_rx);
+        i2s_del_channel(s_rx);
+        s_rx = NULL;
+    }
+    s_rate = 0;
+}
+
 static esp_err_t audio_setup(int rate, bool need_input)
 {
     if (rate <= 0) {
@@ -86,30 +102,18 @@ static esp_err_t audio_setup(int rate, bool need_input)
     if (s_tx && (!need_input || s_rx) && s_rate == rate) {
         return ESP_OK;
     }
-    if (s_tx && need_input && !s_rx) {
-        i2s_channel_disable(s_tx);
-        i2s_del_channel(s_tx);
-        s_tx = NULL;
-        s_rate = 0;
-    }
-    if (!s_tx) {
-        i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-        chan_cfg.dma_desc_num = 8;
-        chan_cfg.dma_frame_num = 240;
-        chan_cfg.auto_clear_after_cb = true;
-        esp_err_t err = need_input ? i2s_new_channel(&chan_cfg, &s_tx, &s_rx)
-                                   : i2s_new_channel(&chan_cfg, &s_tx, NULL);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "i2s_new_channel: %s", esp_err_to_name(err));
-            s_tx = NULL;
-            s_rx = NULL;
-            return err;
-        }
-    } else if (s_rate != 0) {
-        i2s_channel_disable(s_tx);
-        if (s_rx) {
-            i2s_channel_disable(s_rx);
-        }
+    /* Retain duplex once enabled, including when playing a different rate. */
+    bool duplex = need_input || s_rx != NULL;
+    audio_release();
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = 8;
+    chan_cfg.dma_frame_num = 240;
+    chan_cfg.auto_clear_after_cb = true;
+    esp_err_t err = i2s_new_channel(&chan_cfg, &s_tx, duplex ? &s_rx : NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_new_channel: %s", esp_err_to_name(err));
+        audio_release();
+        return err;
     }
 
     i2s_std_config_t cfg = {
@@ -120,21 +124,23 @@ static esp_err_t audio_setup(int rate, bool need_input)
             .bclk = AUD_BCLK,
             .ws = AUD_WS,
             .dout = AUD_DOUT,
-            .din = need_input ? AUD_DIN : I2S_GPIO_UNUSED,
+            .din = duplex ? AUD_DIN : I2S_GPIO_UNUSED,
             .invert_flags = {0},
         },
     };
     cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
 
-    esp_err_t err = i2s_channel_init_std_mode(s_tx, &cfg);
+    err = i2s_channel_init_std_mode(s_tx, &cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "tx init_std: %s", esp_err_to_name(err));
+        audio_release();
         return err;
     }
     if (s_rx) {
         err = i2s_channel_init_std_mode(s_rx, &cfg);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "rx init_std: %s", esp_err_to_name(err));
+            audio_release();
             return err;
         }
     }
@@ -142,10 +148,12 @@ static esp_err_t audio_setup(int rate, bool need_input)
     if (err == ESP_OK && s_rx) {
         err = i2s_channel_enable(s_rx);
     }
-    if (err == ESP_OK) {
-        s_rate = rate;
+    if (err != ESP_OK) {
+        audio_release();
+        return err;
     }
-    return err;
+    s_rate = rate;
+    return ESP_OK;
 }
 
 static int16_t scale(int32_t sample)
@@ -225,7 +233,7 @@ int k10_audio_play(lua_State *L)
         lua_pushstring(L, "not a RIFF/WAVE file");
         return 2;
     }
-    int rate = 0, channels = 0, bits = 0;
+    int rate = 0, channels = 0, bits = 0, format = 0;
     long data_off = -1;
     uint32_t data_len = 0;
     uint8_t ch[8];
@@ -236,10 +244,11 @@ int k10_audio_play(lua_State *L)
             if (len < 16 || fread(fmt, 1, 16, f) != 16) {
                 break;
             }
+            format = rd16(fmt);
             channels = rd16(fmt + 2);
             rate = (int)rd32(fmt + 4);
             bits = rd16(fmt + 14);
-            if (len > 16) fseek(f, (long)(len - 16), SEEK_CUR);
+            if (fseek(f, (long)(len - 16 + (len & 1)), SEEK_CUR) != 0) break;
         } else if (memcmp(ch, "data", 4) == 0) {
             data_off = ftell(f);
             data_len = len;
@@ -248,7 +257,7 @@ int k10_audio_play(lua_State *L)
             fseek(f, (long)((len + 1) & ~1u), SEEK_CUR);
         }
     }
-    if (data_off < 0 || rate <= 0 || bits != 16 || (channels != 1 && channels != 2)) {
+    if (data_off < 0 || rate <= 0 || format != 1 || bits != 16 || (channels != 1 && channels != 2)) {
         fclose(f);
         lua_pushnil(L);
         lua_pushstring(L, "unsupported WAV (need 16-bit PCM mono/stereo)");
@@ -259,26 +268,35 @@ int k10_audio_play(lua_State *L)
         fclose(f);
         return push_err(L, err);
     }
-    fseek(f, data_off, SEEK_SET);
+    const size_t input_frame_bytes = (size_t)channels * sizeof(int16_t);
+    if (data_len % input_frame_bytes != 0 || fseek(f, data_off, SEEK_SET) != 0) {
+        fclose(f);
+        return push_err(L, ESP_ERR_INVALID_SIZE);
+    }
     uint8_t raw[AUD_CHUNK * 4];
     uint32_t left = data_len;
     while (left > 0) {
-        size_t want = left < sizeof(raw) ? left : sizeof(raw);
+        /* Bound output frames, not just input bytes: mono expands to stereo. */
+        const size_t limit = AUD_CHUNK * input_frame_bytes;
+        size_t want = left < limit ? left : limit;
         size_t got = fread(raw, 1, want, f);
-        if (got == 0) {
-            break;
+        if (got != want) {
+            fclose(f);
+            return push_err(L, ESP_ERR_INVALID_SIZE);
         }
-        size_t frames = got / (size_t)(channels * 2);
+        size_t frames = got / input_frame_bytes;
         for (size_t i = 0; i < frames; i++) {
-            int16_t o = scale((int16_t)rd16(raw + i * channels * 2));
+            const uint8_t *frame = raw + i * input_frame_bytes;
+            int16_t o = scale((int16_t)rd16(frame));
             s_buf[i * 2] = o;
-            s_buf[i * 2 + 1] = (channels == 2) ? scale((int16_t)rd16(raw + i * 4 + 2)) : o;
+            s_buf[i * 2 + 1] = (channels == 2) ? scale((int16_t)rd16(frame + 2)) : o;
         }
         size_t written = 0;
-        err = i2s_channel_write(s_tx, s_buf, frames * 4, &written, 2000);
-        if (err != ESP_OK) {
+        size_t output_bytes = frames * 2 * sizeof(s_buf[0]);
+        err = i2s_channel_write(s_tx, s_buf, output_bytes, &written, 2000);
+        if (err != ESP_OK || written != output_bytes) {
             fclose(f);
-            return push_err(L, err);
+            return push_err(L, err != ESP_OK ? err : ESP_ERR_INVALID_SIZE);
         }
         left -= got;
     }
