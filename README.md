@@ -24,8 +24,8 @@ idf.py -p /dev/cu.usbmodem* flash monitor              # hold BOOT while pluggin
 
 Use the 16 MB flash configuration for this firmware. The older 8 MB layout is no longer used.
 
-Flash layout (`partitions.csv`, 16 MB): nvs 24 K, phy 4 K, factory app 3.5 MB @0x20000,
-storage FAT 12.5 MB @0x380000 (auto-formatted on first boot). A default 240x180 PPM photo uses roughly 127 KiB, so the
+Flash layout (`partitions.csv`, 16 MB): nvs 24 K, phy 4 K, OTA metadata, two 1,728 KiB application slots,
+storage FAT 12.5 MiB @0x380000 (auto-formatted on first boot). A default 240x180 PPM photo uses roughly 127 KiB, so the
 old 1.6 MB partition filled up after ~12 shots and captures then wrote truncated or zero-byte files
 without complaining; `capture()` now reports a failed write instead.
 
@@ -45,6 +45,13 @@ The CLI opens the port with **DTR and RTS deasserted**: asserting them keeps the
 download mode, and after `idf.py flash` the board may stay there until it is power-cycled
 (unplug and replug without touching BOOT). Each port open also resets the chip, so `sync()`
 polls until the `> ` prompt or the boot banner appears.
+
+## Wi-Fi, HTTP, MQTT and OTA
+
+Lua exposes `k10.wifi`, `k10.http`, `k10.mqtt` and `k10.ota`.
+See [network API and migration instructions](docs/network.md) and
+[the demo](examples/network_demo.lua). The first migration to the two-slot
+OTA layout needs a USB flash of the matching build, not an OTA upload.
 
 ## Writing scripts
 

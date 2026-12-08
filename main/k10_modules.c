@@ -1,3 +1,4 @@
+#include "k10_network.h"
 #include <string.h>
 #include <stdlib.h>
 #include <dirent.h>
@@ -1227,5 +1228,6 @@ void k10_register_modules(lua_State *L)
     register_subtable(L, top, "camera", camera_funcs);
     register_subtable(L, top, "fs", fs_funcs);
 
+    k10_register_network(L, top);
     lua_setglobal(L, "k10");
 }

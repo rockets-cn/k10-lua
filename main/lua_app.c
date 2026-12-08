@@ -19,6 +19,7 @@
 
 #include "k10_modules.h"
 #include "k10_upload.h"
+#include "k10_network.h"
 
 static wl_handle_t s_wl = WL_INVALID_HANDLE;
 static lua_State *s_L = NULL;
@@ -343,6 +344,7 @@ void app_main(void)
     /* With IDF's driverless USB console, the raw byte probe is already
      * nonblocking. O_NONBLOCK would skip that probe and check only the RX
      * ring buffer, which does not exist without an installed driver. */
+    k10_network_init();
     esp_err_t err = mount_storage();
     if (err != ESP_OK) {
         printf("ERR mount storage: %s\n", esp_err_to_name(err));
