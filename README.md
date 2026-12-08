@@ -50,7 +50,7 @@ polls until the `> ` prompt or the boot banner appears.
 
 Lua exposes `k10.wifi`, `k10.http`, `k10.mqtt` and `k10.ota`.
 See [network API and migration instructions](docs/network.md) and
-[the demo](examples/network_demo.lua). The first migration to the two-slot
+[the serial demo](examples/network_demo.lua) or [the on-screen dashboard](docs/dashboard.md). The first migration to the two-slot
 OTA layout needs a USB flash of the matching build, not an OTA upload.
 
 ## Writing scripts
@@ -353,7 +353,7 @@ python3 tools/k10lua.py --port /dev/cu.usbmodem11101 exec 'dofile("/storage/self
 **已知空白，欢迎认领**
 
 - TF 卡读写尚未在真卡上验证过（代码已就绪，只缺一张 FAT 卡）
-- 固件没有网络栈：WiFi / HTTP / MQTT / OTA 都还没有
+- 已加入 Wi-Fi STA、HTTP/HTTPS、MQTT/TLS 和双槽 OTA；已验证局域网升级和回滚，公网下载稳定性待验证。见[联网说明](docs/network.md)和[板载演示](docs/dashboard.md)。
 - 没有 ADC、PWM、舵机、电机绑定；屏幕不是触摸屏
 - LTR-303 光照传感器在已知两台机器上都不应答
 - 没有深睡与电源管理；长时间（小时级）稳定性未测

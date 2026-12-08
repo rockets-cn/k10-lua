@@ -72,19 +72,22 @@ typedef struct {
     i2c_master_dev_handle_t dev;
 } i2c_slot_t;
 
-static i2c_slot_t s_slots[4];
+/* Expander, AHT20, SC7A20, LTR-303, ES7243E and camera register
+ * control can all be used by one Lua app. Reserve space for all of them. */
+static i2c_slot_t s_slots[8];
+#define K10_I2C_SLOTS (sizeof(s_slots) / sizeof(s_slots[0]))
 
 static i2c_master_dev_handle_t dev_for(uint8_t addr)
 {
     if (!bus_ready()) {
         return NULL;
     }
-    for (int i = 0; i < 4; i++) {
+    for (size_t i = 0; i < K10_I2C_SLOTS; i++) {
         if (s_slots[i].dev && s_slots[i].addr == addr) {
             return s_slots[i].dev;
         }
     }
-    for (int i = 0; i < 4; i++) {
+    for (size_t i = 0; i < K10_I2C_SLOTS; i++) {
         if (!s_slots[i].dev) {
             i2c_device_config_t dcfg = {
                 .dev_addr_length = I2C_ADDR_BIT_LEN_7,
