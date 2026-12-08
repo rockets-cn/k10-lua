@@ -22,12 +22,10 @@ idf.py build
 idf.py -p /dev/cu.usbmodem* flash monitor              # hold BOOT while plugging in for download mode
 ```
 
-The chip reports 16 MB of flash, but the image header and partition table are built for 8 MB;
-the bootloader logs a harmless "Detected size(16384k) larger than the size in the binary image
-header(8192k)" warning. Extending the script partition into the upper 8 MB is a later step.
+Use the 16 MB flash configuration for this firmware. The older 8 MB layout is no longer used.
 
 Flash layout (`partitions.csv`, 16 MB): nvs 24 K, phy 4 K, factory app 3.5 MB @0x20000,
-storage FAT 12.5 MB @0x380000 (auto-formatted on first boot). A 640x480 photo costs 128 KB, so the
+storage FAT 12.5 MB @0x380000 (auto-formatted on first boot). A default 240x180 PPM photo uses roughly 127 KiB, so the
 old 1.6 MB partition filled up after ~12 shots and captures then wrote truncated or zero-byte files
 without complaining; `capture()` now reports a failed write instead.
 
@@ -73,14 +71,23 @@ A line starting with `#` is a firmware command; anything else is executed as Lua
 | `#reset` | closes and recreates the Lua state |
 | anything else | `return <line>` if it parses, else the line as a chunk; `> ` prompt |
 
-Errors are printed as `ERR <message>`; Lua tracebacks land there verbatim.
+Errors are printed as `ERR <message>`; Lua tracebacks land there verbatim. The
+CLI's `put --run` runs only after the board acknowledges the complete upload.
+A failed upload or run exits nonzero. Update the firmware and CLI together.
+
+Uploads (maximum 256 KiB) stage data next to the destination, then replace it
+only after a successful write and close. The suffixes `.k10part` and `.k10bak`
+are reserved. If power drops between renaming the old file and installing the
+new one, the next upload of that path recovers the backup first. Boot also
+checks the backup for `/storage/main.lua`. These steps do not make FAT immune
+to filesystem corruption during a power loss.
 
 ## Layout
 
 ```
 CMakeLists.txt          project
-partitions.csv          8 MB layout with the FAT script partition
-sdkconfig.defaults      esp32s3, 8 MB flash, USB-Serial-JTAG console, CONFIG_LUA_MAXSTACK=3000
+partitions.csv          16 MB layout with the FAT script partition
+sdkconfig.defaults      esp32s3, 16 MB flash, USB-Serial-JTAG console, CONFIG_LUA_MAXSTACK=3000
 main/lua_app.c          FAT mount, Lua state, print override, REPL, protocol commands
 main/idf_component.yml  espressif/lua ^5.5.1
 tools/k10lua.py         host CLI (put / run / ls / cat / rm / exec / repl)
@@ -96,7 +103,7 @@ tools/repl.txt          esp32sim script used for the emulator smoke test
 
 ## K10 hardware notes used by phase 2 bindings
 
-- SoC ESP32-S3, 8 MB flash (partition table above mirrors the 8 MB layout ESP-Claw uses).
+- SoC ESP32-S3, 16 MB flash with 8 MB octal PSRAM on the tested boards.
 - Display 320×240 on SPI3: MOSI=GPIO21, SCLK=GPIO12, MISO unused (`max_transfer_sz = 320*240*2`).
 - I2C master (port 1): SDA=GPIO47, SCL=GPIO48 — AHT20 0x38, LTR-303 0x29, SC7A20 0x19, ES7243E 0x11-ish, XL9535 expander 0x20 (buttons live there).
 - RGB LED strip: 3× WS2812 on GPIO46 (RMT TX).
